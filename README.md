@@ -38,7 +38,7 @@
 - **航点识别**：以 CDU LEGS 第 1 页第 1 行为"下一个航点"，双向校正索引；辅以 FF757 `AirnavDis/AirnavBrg` 同步与沿航迹投影排序。RF 标注只在（入口→终点）在程序库中确为 RF 对时才成立，不会把别的 SID 的弧套到直飞段。
 - **CIFP 离场程序补全**：按航路前几个航点自动匹配最近机场（60 NM 内）的 CIFP SID；如果 CDU 路由从程序中间开始，允许 2 个航点且位于程序末尾的后缀匹配。程序航段、RF 圆弧和坐标在第一个公共航点处接回 FMS 航路；`cifp_procedure_route=0` 可关闭。CIFP 无跑道入口坐标，且跑道过渡与公共航段仍是分开的 CIFP 块，离场起始段可能从第一个可解析航点开始。
 - **RNAV1 直接滚转**：`lnav_bank_direct=1`（默认）由插件写绝对 FD 滚转角，而不是只给航向目标；坡度按航迹误差 + 偏航距计算，限 25°，指令速率 6°/s，带 0.5°/0.02 NM 死区、0.08 s 低通和 0.5 的航迹转率阻尼。fly-by / RF 圆弧有坡度前馈；前馈符号与当前目标航向误差相反时本帧不使用，避免 IDBON 那类“前馈压住飞机、航迹卡死”。菜单 **LNAV bank direct (RNAV1)** 可开关。RF 段不使用普通 LNAV 的路段锁存。
-- **VNAV 垂直路径**：按约束高度/垂直路径计算所需升降率，叠加垂直加速度阻尼，经低通与限速率写入 FD 俯仰；VNAV SPD（爬升/控速）阶段完全透传。下降（DES）时插件锁定俯仰优先权（`vnav_priority`），消除与机模 VNAV 的逐帧"夺权"。CDU 高度限定符按 `A`（at or above）/ `B`（at or below）/ 无后缀（at）分别处理：已满足的 at-or-above 下限不再被当成下降目标，但仍限制下降坡度，避免提前跌破限制。
+- **VNAV 垂直路径**：按约束高度/垂直路径计算所需升降率，路径归队按 `ROD_cmd = ROD_path + (h_actual − h_path) / τ`，默认 `τ=1.5 min`（`vnav_path_tau_min`）；叠加垂直加速度阻尼，经低通与限速率写入 FD 俯仰；VNAV SPD（爬升/控速）阶段完全透传。下降（DES）时插件锁定俯仰优先权（`vnav_priority`），消除与机模 VNAV 的逐帧"夺权"。CDU 高度限定符 `A`/`B` 按 ±200 ft 边界处理：`A` 表示最高不超过限制高度 +200 ft，`B` 表示最低不低于限制高度 −200 ft；已满足的边界不产生目标，否则以显示高度为目标。
 - **VNAV 速度限制**：自动处理 250 KT / 10000 ft 硬限制，并按 1 NM / 10 KT 计算减速提前量（`vnav_speed_limits_enabled` 可关）；自动 250 KT 只在进入减速窗口后激活，不会在巡航高度提前几十海里点亮。
 - **RNP / ANP 监控**：按飞行阶段给出 RNP（巡航 2.0 / 终端 1.0 / 最后进近 0.3 NM），`ANP(trk)` 为航迹保持误差代理量；持续超限约 2 s 显示 `NAV UNABLE RNP` 并写日志（仅提示，不干预操纵）。
 - **航路读取**：优先读 FF757 私有 `rteData`；没有时扫描 CDU LEGS 页面（优先右 CDU），解析航点、高度、速度与航段距离，扫完恢复原页面。
@@ -170,7 +170,7 @@ X-Plane 12/Output/757LVNAVPlus.log
 | 直滚转率阻尼 | 0.5°/（°/s），上限 6° |
 | VNAV 俯仰修正 | ±2.5° |
 | VNAV 俯仰变化率 | 3°/s |
-| VNAV 所需升降率 | ±3000 fpm |
+| VNAV 所需升降率 | ±4000 fpm |
 | VNAV 平滑时间常数 | 0.12 s |
 | VNAV 硬限速 | 10000 ft 以下 250 KT |
 | VNAV 减速提前量 | 每 10 KT 提前 1 NM |
@@ -355,14 +355,15 @@ layer** on top of the aircraft's own autopilot.
   Fly-by/RF arcs publish a bank feed-forward; it is rejected when its sign
   opposes the current target-course error. Menu **LNAV bank direct (RNAV1)**
   toggles it.
-- **VNAV path**: required vertical speed from constraints or the vertical path,
-  vertical-acceleration damping, low-pass filtering and rate limiting into FD
-  pitch; VNAV SPD (speed-on-pitch) passes through. During descent the plugin
-  latches pitch priority (`vnav_priority`) so it cannot alternate with the
-  FF757's own VNAV. CDU altitude qualifiers are honoured (`A` = at or above,
-  `B` = at or below, plain = at); a satisfied at-or-above floor is not a
-  descent target, but it still limits the descent gradient so the path cannot
-  cross it below its minimum.
+- **VNAV path**: required vertical speed from constraints or the vertical path;
+  path re-capture uses `ROD_cmd = ROD_path + (h_actual − h_path) / τ` with
+  `τ = 1.5 min` by default (`vnav_path_tau_min`).  Vertical-acceleration damping,
+  low-pass filtering and rate limiting feed FD pitch; VNAV SPD (speed-on-pitch)
+  passes through.  During descent the plugin latches pitch priority
+  (`vnav_priority`) so it cannot alternate with the FF757's own VNAV.  CDU
+  altitude qualifiers use a ±200 ft boundary: `A` means "never above the
+  limit +200 ft", `B` means "never below the limit −200 ft"; a satisfied
+  boundary is skipped, otherwise the displayed altitude becomes the target.
 - **VNAV speed limits**: 250 KT below 10000 ft and a 1 NM per 10 KT decel lead
   (`vnav_speed_limits_enabled` turns it off); the automatic 250 KT target arms
   only inside the deceleration window, not tens of miles early at cruise.
@@ -565,7 +566,7 @@ Delete the config file to restore defaults.
 | Direct-bank track-rate damping | 0.5° per °/s, max 6° |
 | VNAV pitch correction | ±2.5° |
 | VNAV pitch rate | 3°/s |
-| VNAV required VS | ±3000 fpm |
+| VNAV required VS | ±4000 fpm |
 | VNAV smoothing time constant | 0.12 s |
 | VNAV hard speed limit | 250 KT below 10000 ft |
 | VNAV decel lead | 1 NM per 10 KT |

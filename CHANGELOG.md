@@ -55,7 +55,16 @@ RNAV1 direct-bank lateral mode.  Bilingual release notes:
   altitude until the path intercepts.
 - Removed automatic FMS DIR detection.  Before using DIR, switch the LNAV
   source to GPS CDI and keep it until the next waypoint; then return to ROUTE.
-- Tests: bank 8, procedure 25, procedure-route 16, guidance 226, CDU 48,
+- VNAV path re-capture now follows `ROD_cmd = ROD_path + (h_actual − h_path)
+  / τ` with `vnav_path_tau_min=1.5` (0.667 fpm/ft) by default, matching the
+  B757 descent model; the old `vnav_path_dev_gain` remains as a fallback when
+  τ is 0.
+- VNAV required-VS clamp raised from 3000 to 4000 fpm
+  (`vnav_max_vs_fpm=4000`) to match the B757 model's steeper capture capability.
+- CDU altitude A/B qualifiers now use a ±200 ft boundary: A = ceiling at
+  limit +200 ft, B = floor at limit −200 ft.  A satisfied boundary is skipped;
+  otherwise the displayed altitude is the target.
+- Tests: bank 8, procedure 25, procedure-route 16, guidance 217, CDU 48,
   CIFP 21.
 
 ## 1.2.36+vnav-profile+lnav-turn+cifp-nav — 2026-11-12
