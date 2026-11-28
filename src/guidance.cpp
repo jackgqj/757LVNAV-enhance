@@ -20,17 +20,15 @@ namespace {
 
 // The FF757 private route arrays carry program-generated placeholder entries
 // for the origin and destination airport, e.g. "(500)" / "(520)", with the
-// airport reference coordinates and a 50000 ft sentinel altitude.  Such an
-// entry is not a fix and must never become a leg origin: live ZSHC RWY25
-// SUPAR8D produced a route course of 145 deg against the FMS 234 deg, which
-// tripped the sustained CDI disagreement check and dropped LNAV to GPS CDI for
-// the whole departure.
+// airport reference coordinates and a 50000 ft sentinel altitude.  Dynamic
+// procedure fixes such as "(INTC)" (course-to-intercept) / "(D336C)" are also
+// printed in parentheses and are not fixed navdata fixes either; (INTC) slides
+// along the intercept heading as the aircraft moves.  Such an entry is not a
+// fix and must never become a leg origin: live ZSHC RWY25 SUPAR8D produced a
+// route course of 145 deg against the FMS 234 deg, and ZGSZ RWY33 produced a
+// reversed 158 deg leg from a phantom (INTC).
 bool placeholderIdent(const std::string& id) {
-    if (id.size() < 3 || id.front() != '(' || id.back() != ')') return false;
-    for (size_t i = 1; i + 1 < id.size(); ++i) {
-        if (!std::isdigit(static_cast<unsigned char>(id[i]))) return false;
-    }
-    return true;
+    return id.size() >= 3 && id.front() == '(' && id.back() == ')';
 }
 
 double currentMagTrack(const AircraftState& s) {
@@ -102,27 +100,15 @@ VnavTarget FindVnavTarget(const RouteSnapshot& route, const AircraftState& state
         if (!w->altValid) continue;
         if (std::abs(static_cast<double>(w->altFt) - state.altFt) < 100.0) continue;
         if (cum < minDistance) continue;
-        // A satisfied "at or above" floor must not become an exact crossing
-        // target: at 34000 ft with "FL157A" 43 NM ahead that demanded ~4000
-        // fpm, a descent the aircraft can neither fly nor needs to fly.  The
-        // FMC's own VNAV descends on its idle path through such a fix.
-        if (w->altConstraint == AltAtOrAbove && w->altFt < state.altFt) {
-            // Remember it only as a descent-rate limit for the chosen target:
-            // the path may not cross this fix below its minimum altitude.
-            const double allowedGradientNm =
-                (state.altFt - static_cast<double>(w->altFt)) / cum;
-            if (!target.floorValid ||
-                allowedGradientNm <
-                    (state.altFt - static_cast<double>(target.floorAltFt)) /
-                        target.floorDistanceNm) {
-                target.floorValid = true;
-                target.floorDistanceNm = cum;
-                target.floorAltFt = w->altFt;
-            }
-            continue;
-        }
-        // Likewise an "at or below" ceiling above us asks for no climb.
-        if (w->altConstraint == AltAtOrBelow && w->altFt > state.altFt) continue;
+        // A/B qualifiers use a ±200 ft margin around the displayed altitude:
+        //   A = ceiling: never above alt + 200 ft
+        //   B = floor:   never below alt - 200 ft
+        // A satisfied ceiling/floor is skipped; otherwise the displayed
+        // altitude is the active target.
+        const bool isA = w->altConstraint == AltAtOrAbove;
+        const bool isB = w->altConstraint == AltAtOrBelow;
+        if (isA && state.altFt <= static_cast<double>(w->altFt) + 200.0) continue;
+        if (isB && state.altFt >= static_cast<double>(w->altFt) - 200.0) continue;
 
         target.valid = true;
         target.index = i;
@@ -348,10 +334,12 @@ VnavProfile BuildVnavProfile(const RouteSnapshot& route, const AircraftState& st
                 eff = static_cast<double>(c.altFt);
                 break;
             case AltAtOrAbove:
-                eff = std::max(eff, static_cast<double>(c.altFt));
+                // A = ceiling: path may not go above alt + 200 ft.
+                eff = std::min(eff, static_cast<double>(c.altFt) + 200.0);
                 break;
             case AltAtOrBelow:
-                eff = std::min(eff, static_cast<double>(c.altFt));
+                // B = floor: path may not go below alt - 200 ft.
+                eff = std::max(eff, static_cast<double>(c.altFt) - 200.0);
                 break;
         }
         // In a descent the path before a fix cannot be below that fix.
@@ -981,7 +969,14 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     const RouteWaypoint* nEnd =
                         (nxt && !nxt->complex) ? route.waypoint(nxt->lastWpt)
                                                : nullptr;
-                    if (nEnd && nEnd->posValid && nxt->lastWpt != endIdx) {
+                    // A pseudo-fix end/destination is moving or synthetic; it
+                    // must not open the CDI bypass window.  Live ZGSZ 33: the
+                    // phantom (INTC) end made the window compare 155 deg with
+                    // 336 deg on every frame, so the reversed course was
+                    // trusted until the aircraft had already rolled off final.
+                    if (nEnd && nEnd->posValid && nxt->lastWpt != endIdx &&
+                        !placeholderIdent(end->id) &&
+                        !placeholderIdent(nEnd->id)) {
                         const double nextCourse =
                             bearingTrue(end->lat, end->lon, nEnd->lat, nEnd->lon);
                         const double delta =
@@ -1098,9 +1093,10 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     bool haveNext = false;
                     const RouteWaypoint* nextEnd = nullptr;
 
-                    if (next && !next->complex) {
+                    if (next && !next->complex && !placeholderIdent(end->id)) {
                         nextEnd = route.waypoint(next->lastWpt);
-                        if (nextEnd && nextEnd->posValid && next->lastWpt != endIdx) {
+                        if (nextEnd && nextEnd->posValid && next->lastWpt != endIdx &&
+                            !placeholderIdent(nextEnd->id)) {
                             nextCourseTrue = bearingTrue(end->lat, end->lon,
                                                          nextEnd->lat, nextEnd->lon);
                             haveNext = true;
@@ -1194,12 +1190,21 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                             // at the fix, so the aircraft reached the end of the
                             // arc while still `tangent` miles short, LNAV rolled
                             // out immediately and the corner was cut.
+                            //
+                            // The lead factor scales the RADIUS, not just the
+                            // tangent distance: a wider arc (shallower bank)
+                            // starts earlier at factor * t0 yet stays tangent to
+                            // both legs, so roll-out has zero built-in cross-track.
+                            // Scaling only the tangent distance moved the centre
+                            // off the outbound tangent and ended the arc inside
+                            // the new course, forcing an intercept over-correction
+                            // after every corner.
                             const double radius =
                                 turnRadiusNm(state.gsKts,
-                                             flyByBankDeg(cfg, state.gsKts));
+                                             flyByBankDeg(cfg, state.gsKts)) *
+                                cfg.lnavTurnLeadFactor;
                             const double tangent =
-                                clampd(radius * std::tan(deg2rad(absDelta * 0.5)) *
-                                           cfg.lnavTurnLeadFactor,
+                                clampd(radius * std::tan(deg2rad(absDelta * 0.5)),
                                        0.3, 20.0);
 
                             double tLat = 0.0, tLon = 0.0, cLat = 0.0, cLon = 0.0;
@@ -1577,7 +1582,16 @@ VnavResult Guidance::computeVnav(const AircraftState& state,
 
                 const double gs = std::max(state.gsKts, 60.0);
                 double reqVs = gradientFtPerNm * gs / 60.0;
-                reqVs -= cfg.vnavPathDevGain * clampd(pathDev, -1500.0, 1500.0);
+                // ROD_cmd = ROD_path + (h_actual - h_path) / tau.
+                // tau is in minutes (default 1.5), matching the B757 model.
+                // The old gain (fpm per ft) remains as a fallback only.
+                const double tauMin =
+                    cfg.vnavPathTauMin > 0.05
+                        ? cfg.vnavPathTauMin
+                        : (cfg.vnavPathDevGain > 0.01
+                               ? 1.0 / cfg.vnavPathDevGain
+                               : 1.5);
+                reqVs -= clampd(pathDev, -1500.0, 1500.0) / tauMin;
                 // Keep the 777 decel lead, but only for a speed target inside
                 // this profile: soften the gradient so the fix is reached at
                 // the published speed without a hard brake.

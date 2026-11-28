@@ -109,6 +109,126 @@ std::vector<RfArcRow> CifpDatabase::ParseCifpLines(const std::vector<std::string
     return arcs;
 }
 
+std::vector<CifpInterceptRow> CifpDatabase::ParseCifpInterceptLines(
+    const std::vector<std::string>& lines) {
+    std::vector<CifpInterceptRow> out;
+    std::map<std::string, std::string> lastFix;
+    std::map<std::string, std::string> lastTransition;
+    std::map<std::string, std::vector<size_t>> pending;
+
+    auto courseOf = [](const std::string& text) {
+        const std::string t = Trim(text);
+        if (t.empty()) return 0.0;
+        const double value = std::atof(t.c_str());
+        return (value > 0.0 && value <= 3600.0) ? value / 10.0 : 0.0;
+    };
+
+    for (const std::string& line : lines) {
+        const std::vector<std::string> parts = SplitComma(line);
+        if (parts.size() < 22) continue;
+
+        const std::string head = Trim(parts[0]);
+        const size_t colon = head.find(':');
+        if (colon == std::string::npos) continue;
+        if (Upper(head.substr(0, colon)) != "APPCH") continue;
+
+        const std::string ident = Upper(Trim(parts[2]));
+        if (ident.empty()) continue;
+        const std::string transition = Upper(Trim(parts[3]));
+        const std::string fix = Upper(Trim(parts[4]));
+        const std::string type = Upper(Trim(parts[11]));
+        const double course = courseOf(parts[20]);
+
+        // A new transition block ends the previous transition's look-ahead:
+        // its next coded course belongs to a different transition, not to the
+        // VI/CI leg.  Entering the final block (transition empty) keeps the
+        // pending row, because the final segment is where its next course is
+        // coded (the ILS/RNAV course after the initial fix).
+        std::string& prevTrans = lastTransition[ident];
+        if (transition != prevTrans) {
+            if (!transition.empty() && !prevTrans.empty()) pending[ident].clear();
+            prevTrans = transition;
+        }
+
+        if ((type == "VI" || type == "CI") && course > 0.0) {
+            const std::string prevFix = lastFix[ident];
+            if (!prevFix.empty()) {
+                CifpInterceptRow row;
+                row.procedure = ident;
+                row.prevFix = prevFix;
+                row.courseMagDeg = course;
+                bool dup = false;
+                for (const CifpInterceptRow& existing : out) {
+                    if (existing.procedure == row.procedure &&
+                        existing.prevFix == row.prevFix &&
+                        std::abs(existing.courseMagDeg - row.courseMagDeg) < 0.05) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    out.push_back(row);
+                    pending[ident].push_back(out.size() - 1);
+                }
+            }
+        } else if (course > 0.0 && !fix.empty()) {
+            for (size_t index : pending[ident]) {
+                if (out[index].nextFix.empty()) {
+                    out[index].nextFix = fix;
+                    out[index].nextCourseMagDeg = course;
+                }
+            }
+            pending[ident].clear();
+        }
+
+        if (!fix.empty()) lastFix[ident] = fix;
+    }
+
+    // Rows that never found a following coded course cannot be intersected.
+    std::vector<CifpInterceptRow> filtered;
+    for (const CifpInterceptRow& row : out) {
+        if (row.nextFix.empty() || row.nextCourseMagDeg <= 0.0) continue;
+        bool dup = false;
+        for (const CifpInterceptRow& existing : filtered) {
+            if (existing.prevFix == row.prevFix && existing.nextFix == row.nextFix &&
+                std::abs(existing.courseMagDeg - row.courseMagDeg) < 0.05 &&
+                std::abs(existing.nextCourseMagDeg - row.nextCourseMagDeg) < 0.05) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) filtered.push_back(row);
+    }
+    return filtered;
+}
+
+bool CifpDatabase::ComputeInterceptPoint(const CifpInterceptRow& row,
+                                         double prevLat, double prevLon,
+                                         double nextLat, double nextLon,
+                                         double magVarDeg,
+                                         double& outLat, double& outLon) {
+    // Local East/North NM frame is accurate enough for the few miles between
+    // a transition fix and its intercept point.
+    const double cosLat = std::cos((prevLat + nextLat) * 0.5 * 0.0174532925199433);
+    const double y2 = (nextLat - prevLat) * 60.0;
+    const double x2 = (nextLon - prevLon) * 60.0 * cosLat;
+
+    const double crs1 = (row.courseMagDeg - magVarDeg) * 0.0174532925199433;
+    const double crs2 = (row.nextCourseMagDeg - magVarDeg) * 0.0174532925199433;
+    const double d1x = std::sin(crs1), d1y = std::cos(crs1);
+    const double d2x = std::sin(crs2), d2y = std::cos(crs2);
+    const double denom = d1x * d2y - d1y * d2x;
+    if (std::abs(denom) < 1.0e-6) return false;   // parallel courses
+
+    const double t = (x2 * d2y - y2 * d2x) / denom;
+    if (!std::isfinite(t) || t < 0.05 || t > 40.0) return false;
+
+    outLat = prevLat + (t * d1y) / 60.0;
+    outLon = prevLon + (t * d1x) / (60.0 * cosLat);
+    return std::isfinite(outLat) && std::isfinite(outLon) &&
+           outLat >= -90.0 && outLat <= 90.0 && outLon >= -180.0 && outLon <= 180.0;
+}
+
 void CifpDatabase::loadAirports() {
     if (airportsLoaded_) return;
     airportsLoaded_ = true;
@@ -149,6 +269,43 @@ const std::vector<RfArcRow>& CifpDatabase::arcsForAirport(const std::string& ica
     }
     auto res = cache_.emplace(icao, std::move(arcs));
     return res.first->second;
+}
+
+const std::vector<CifpInterceptRow>& CifpDatabase::interceptsForAirport(
+    const std::string& icao) {
+    auto it = interceptCache_.find(icao);
+    if (it != interceptCache_.end()) return it->second;
+
+    std::vector<CifpInterceptRow> rows;
+    // A user-supplied CIFP file overrides the default database.
+    std::ifstream file(root_ + "Custom Data/CIFP/" + icao + ".dat");
+    if (!file.is_open()) {
+        file.open(root_ + "Resources/default data/CIFP/" + icao + ".dat");
+    }
+    if (file.is_open()) {
+        std::vector<std::string> lines;
+        std::string line;
+        while (std::getline(file, line)) lines.push_back(line);
+        rows = ParseCifpInterceptLines(lines);
+    }
+    auto res = interceptCache_.emplace(icao, std::move(rows));
+    return res.first->second;
+}
+
+bool CifpDatabase::nearestAirportIcao(double lat, double lon, double maxNm,
+                                      std::string& icao) {
+    loadAirports();
+    bool found = false;
+    double best = maxNm;
+    for (const AirportFix& airport : airports_) {
+        const double d = distanceNm(lat, lon, airport.lat, airport.lon);
+        if (d <= best) {
+            best = d;
+            icao = airport.ident;
+            found = true;
+        }
+    }
+    return found;
 }
 
 std::vector<RfArcRow> CifpDatabase::ParseFfProcLines(

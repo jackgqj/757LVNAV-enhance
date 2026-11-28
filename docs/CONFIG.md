@@ -25,7 +25,7 @@ lnav_gain=0.65
 lnav_max_intercept_deg=30
 lnav_direct_intercept_deg=45
 lnav_xtk_blend_nm=2.5
-lnav_turn_lead_factor=1.0
+lnav_turn_lead_factor=1.4
 lnav_max_bank_deg=25
 lnav_turn_bank_deg=17
 lnav_turn_bank_low_kt=180
@@ -66,7 +66,7 @@ vnav_accel_gain=0.0015
 vnav_max_correction_deg=2.5
 vnav_rate_limit_deg_s=3
 vnav_smoothing_tau_s=0.1
-vnav_max_vs_fpm=3000
+vnav_max_vs_fpm=4000
 vnav_min_distance_nm=0.3
 vnav_max_alt_delta_ft=50000
 vnav_augment_speed_mode=0
@@ -78,6 +78,7 @@ vnav_hard_250_below_ft=10000
 vnav_path_profile=0
 vnav_path_angle_deg=3
 vnav_path_dev_gain=0.6
+vnav_path_tau_min=1.5
 
 cdu_rescan_interval_s=0
 cdu_periodic_rescan=0
@@ -105,7 +106,7 @@ debug=0
 | `lnav_max_intercept_deg` | Constant intercept while well off course | 30° default (777 value). Applies when |XTK| ≥ `lnav_xtk_blend_nm` |
 | `lnav_direct_intercept_deg` | Cap for direct-to-fix homing at small |XTK| | 45° default. Small offsets home to the fix instead of re-intercepting the line |
 | `lnav_xtk_blend_nm` | Cross-track at which the small-offset homing hands over to the constant 30° capture | 2.5 nm default. Below it the aircraft flies at the fix (angle = atan(offset/distance), decaying as the offset closes); above it the constant capture applies, blended over ±0.4× this value. Raise it if long legs still show an early swing |
-| `lnav_turn_lead_factor` | How early the turn starts relative to the tangent point | 1.0 = tangent (no corner cut, no rollout overshoot). Increase only if the aircraft still overshoots fixes; decrease below 1.0 makes it turn earlier |
+| `lnav_turn_lead_factor` | Scales the fly-by arc radius (turn start lead) | **1.4 default**. 1.0 = steady arc at the scheduled fly-by bank, tangent to both legs. >1 flies a wider, shallower arc that starts earlier but still rolls out tangent (no built-in cross-track, no post-turn over-correction); <1 flies a tighter, steeper arc that starts later |
 | `lnav_max_bank_deg` | Bank used to compute turn radius | Match your normal LNAV bank limit (25° default) |
 | `lnav_turn_bank_deg` | Bank assumed for fly-by corner anticipation only | **17° default**. The FF757's LNAV usually rolls to about 15–18° at cruise speed while `lnav_max_bank_deg` (25°) remains the bank-limit value used by RF arcs. Using 25° for the fly-by radius started the turn ~1.7 NM early at 400 KT, so the aircraft cut inside the new course and then overshot the following corner. The value is scheduled towards `lnav_turn_bank_high_deg` as speed rises |
 | `lnav_turn_bank_low_kt` | Groundspeed at/below which `lnav_turn_bank_deg` is used | 180 kt default |
@@ -151,7 +152,7 @@ debug=0
 | `vnav_max_correction_deg` | Hard pitch correction limit | 2.5° default; do not exceed 4–5° without flight testing |
 | `vnav_rate_limit_deg_s` | Max correction slew rate | 3°/s default |
 | `vnav_smoothing_tau_s` | Baseline FD pitch low-pass time constant | 0.1 s; increase for smoother but laggier response |
-| `vnav_max_vs_fpm` | Required-VS clamp | 3000 fpm default |
+| `vnav_max_vs_fpm` | Required-VS clamp | 4000 fpm default |
 | `vnav_min_distance_nm` | Do not use path data inside this distance | 0.3 nm default |
 | `vnav_max_alt_delta_ft` | Hard cap for implausible altitude constraints | 50000 ft default; also scales with distance to the fix (8000 ft minimum, 1200 ft/nm) |
 | `vnav_augment_speed_mode` | Allow path corrections while the FF757 is in VNAV SPD | **0 default**. VNAV SPD holds speed with pitch; a path correction there fights the speed loop. Set to 1 only for flight testing |
@@ -162,7 +163,10 @@ debug=0
 | `vnav_hard_250_below_ft` | FAR 250 KT ceiling altitude | **10000 ft default**. 0 disables the auto-enforcement |
 | `vnav_path_profile` | Zibo/777-style vertical profile | **0 default (opt-in)**. Builds one continuous idle descent path backwards from the last altitude constraint (E/D), with every constraint as a breakpoint; pitch follows the local gradient plus path deviation. When 0, or when the route has no usable descent (climb, no constraints, implausible gradient), the legacy next-altitude target logic is used unchanged |
 | `vnav_path_angle_deg` | Nominal idle path angle between constraints | **3.0° default** (≈318 ft/NM). Range 1–6° |
-| `vnav_path_dev_gain` | Extra fpm per foot of path deviation | **0.6 default**. Positive deviation (above path) adds descent; negative (below) reduces it. Range 0–3 |
+| `vnav_path_dev_gain` | Legacy extra fpm per foot of path deviation | **0.6 default**, used only when `vnav_path_tau_min` is 0. Positive deviation (above path) adds descent; negative (below) reduces it |
+| `vnav_path_tau_min` | Path re-capture time constant τ | **1.5 min default**. Implements `ROD_cmd = ROD_path + (h_actual − h_path) / τ`, matching `b757_vnav_descent.py`; 1.5 min gives 0.667 fpm per foot. Use 1.0–2.0 for a firmer/gentler capture; 0 falls back to the legacy gain |
+
+**A/B altitude qualifiers:** `A` is a ceiling — the aircraft may not go above the displayed altitude +200 ft; `B` is a floor — it may not go below the displayed altitude −200 ft. A satisfied boundary is skipped; otherwise the displayed altitude is the target. The ±200 ft margin is fixed.
 
 ### Route cache
 

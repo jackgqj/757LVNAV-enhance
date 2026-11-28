@@ -104,6 +104,7 @@ void Config::clampValues() {
     vnavMaxAltDeltaFt = std::clamp(vnavMaxAltDeltaFt, 1000.0, 60000.0);
     vnavPathAngleDeg = std::clamp(vnavPathAngleDeg, 1.0, 6.0);
     vnavPathDevGain = std::clamp(vnavPathDevGain, 0.0, 3.0);
+    vnavPathTauMin = std::clamp(vnavPathTauMin, 0.1, 10.0);
     cduRescanIntervalSec = std::clamp(cduRescanIntervalSec, 0.0, 600.0);
 
     lnavRollMode = std::clamp(lnavRollMode, -1, 12);
@@ -194,6 +195,7 @@ bool Config::load(const std::string& path) {
         else if (key == "vnav_path_profile") { if (parseBool(value, b)) vnavPathProfile = b; }
         else if (key == "vnav_path_angle_deg") { if (parseDouble(value, d)) vnavPathAngleDeg = d; }
         else if (key == "vnav_path_dev_gain") { if (parseDouble(value, d)) vnavPathDevGain = d; }
+        else if (key == "vnav_path_tau_min") { if (parseDouble(value, d)) vnavPathTauMin = d; }
         else if (key == "cdu_rescan_interval_s") { if (parseDouble(value, d)) cduRescanIntervalSec = d; }
         else if (key == "cdu_periodic_rescan") { if (parseBool(value, b)) cduPeriodicRescan = b; }
         else if (key == "cdu_scan_on_exec_only") { if (parseBool(value, b)) cduScanOnExecOnly = b; }
@@ -299,7 +301,8 @@ bool Config::save(const std::string& path) const {
     out << "vnav_hard_250_below_ft=" << vnavHard250BelowFt << "\n";
     out << "vnav_path_profile=" << (vnavPathProfile ? 1 : 0) << "\n";
     out << "vnav_path_angle_deg=" << vnavPathAngleDeg << "\n";
-    out << "vnav_path_dev_gain=" << vnavPathDevGain << "\n\n";
+    out << "vnav_path_dev_gain=" << vnavPathDevGain << "\n";
+    out << "vnav_path_tau_min=" << vnavPathTauMin << "\n\n";
 
     out << "cdu_rescan_interval_s=" << cduRescanIntervalSec << "\n";
     out << "cdu_periodic_rescan=" << (cduPeriodicRescan ? 1 : 0) << "\n";

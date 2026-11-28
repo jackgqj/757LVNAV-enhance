@@ -28,6 +28,19 @@ struct RfArcRow {
     int turn = 0;   // +1 = right (clockwise), -1 = left
 };
 
+// One course-to-intercept (VI/CI) leg from an X-Plane CIFP approach.  The
+// FF757 FMS prints these legs on the CDU as a dynamic "(INTC)" pseudo-fix whose
+// position slides with the aircraft, so the fixed intercept point has to be
+// rebuilt from the coded courses: line 1 is the previous fix plus this leg's
+// course, line 2 is the next coded leg's course through its fix.
+struct CifpInterceptRow {
+    std::string procedure;     // approach ident, e.g. I33-Y
+    std::string prevFix;       // fix before the VI/CI leg
+    std::string nextFix;       // first following leg with a coded course
+    double courseMagDeg = 0.0;
+    double nextCourseMagDeg = 0.0;
+};
+
 // Lazily loads per-airport CIFP files and answers "is there an RF arc from
 // fix A to fix B near this position?".  The airport is found by proximity to
 // the anchor (normally the exit fix) using the FF757 navdata airport list.
@@ -43,7 +56,29 @@ public:
     bool findRfArcByExit(const std::string& exitIdent, double anchorLat,
                          double anchorLon, RfArcRow& out);
 
+    // VI/CI course-to-intercept legs for every approach at `icao`.  Parsed
+    // from the same CIFP file as the RF arcs and cached per airport.  Used to
+    // replace the FF757's moving "(INTC)" pseudo-fix with a fixed geometry.
+    const std::vector<CifpInterceptRow>& interceptsForAirport(const std::string& icao);
+
+    // Nearest airport in the FF757 navdata airport list.  Picks the CIFP file
+    // for an intercept lookup without depending on the route cache.
+    bool nearestAirportIcao(double lat, double lon, double maxNm, std::string& icao);
+
     // Pure parser, exposed for unit tests.
+    static std::vector<CifpInterceptRow> ParseCifpInterceptLines(
+        const std::vector<std::string>& lines);
+
+    // Fixed intercept point of a VI/CI row: line 1 is the previous fix plus
+    // the row's course, line 2 is the next fix plus the next coded course.
+    // Pure geometry, exposed for unit tests.
+    static bool ComputeInterceptPoint(const CifpInterceptRow& row,
+                                      double prevLat, double prevLon,
+                                      double nextLat, double nextLon,
+                                      double magVarDeg,
+                                      double& outLat, double& outLon);
+
+    // Pure RF-arc parser, exposed for unit tests.
     static std::vector<RfArcRow> ParseCifpLines(const std::vector<std::string>& lines);
     // Parser for the FF757's own procedure database
     // (Custom Data/STSFF/navdata/Proc/<ICAO>.txt).  Its RF rows carry the
@@ -70,6 +105,7 @@ private:
     std::vector<AirportFix> airports_;
     std::map<std::string, std::vector<RfArcRow>> cache_;  // ICAO -> CIFP arcs
     std::map<std::string, std::vector<RfArcRow>> ffCache_;  // ICAO -> FF757 arcs
+    std::map<std::string, std::vector<CifpInterceptRow>> interceptCache_;
     std::set<std::string> negative_;                     // "ENTRY|EXIT" pairs with no RF arc
 };
 

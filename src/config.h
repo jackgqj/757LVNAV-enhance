@@ -23,9 +23,11 @@ struct Config {
     double lnavMaxInterceptDeg = 30.0;
     double lnavDirectInterceptDeg = 45.0;
     double lnavXtkBlendNm = 2.5;
-    // 1.0 = the turn starts exactly at the tangent point of a steady arc, so
-    // the aircraft neither cuts the corner nor overshoots the next course.
-    double lnavTurnLeadFactor = 1.0;
+    // Scales the fly-by arc radius.  1.0 = steady arc at the scheduled fly-by
+    // bank, tangent to both legs.  >1 flies a wider, shallower arc that starts
+    // earlier but still rolls out tangent (no built-in cross-track); <1 flies
+    // a tighter, steeper arc that starts later.
+    double lnavTurnLeadFactor = 1.4;
     double lnavMaxBankDeg = 25.0;
     // Bank assumed when turning a fly-by corner.  The FF757's LNAV usually
     // rolls to only ~15-18 deg at cruise speed, while lnavMaxBankDeg (25) is
@@ -143,7 +145,7 @@ struct Config {
     double vnavMaxCorrectionDeg = 2.5;
     double vnavRateLimitDegPerSec = 3.0;
     double vnavSmoothingTauSec = 0.10;
-    double vnavMaxVsFpm = 3000.0;
+    double vnavMaxVsFpm = 4000.0;
     double vnavMinDistanceNm = 0.30;
     double vnavMaxAltDeltaFt = 50000.0;
     // VNAV SPD holds speed with pitch; injecting a path correction there
@@ -186,6 +188,10 @@ struct Config {
     double vnavPathAngleDeg = 3.0;
     // Extra fpm per foot of path deviation (- above path, + below path).
     double vnavPathDevGain = 0.6;
+    // Path re-capture time constant: ROD_cmd = ROD_path + (h_actual -
+    // h_path) / tau.  tau = 1.5 min matches the B757 model in
+    // b757_vnav_descent.py.  The legacy gain is used only if tau <= 0.
+    double vnavPathTauMin = 1.5;
 
     // Route cache
     // 0 disables the periodic timer; the default trigger is a visible LEGS

@@ -101,6 +101,117 @@ bool WaypointBehind(const RouteSnapshot& route, int idx, double lat, double lon)
     return std::isfinite(alongNm) && alongNm > 0.3;
 }
 
+// FF757 program-generated pseudo entries are written in parentheses:
+//   (500)/(520)  origin/destination placeholders
+//   (INTC)       course-to-intercept point of a VI/CI leg
+//   (D336C)      DME/pseudo fix produced by the FMS
+// None of them is a fixed navdata fix.  In particular (INTC) slides along the
+// intercept heading as the aircraft moves, so its CDU course/distance must
+// never be turned into a fixed waypoint.
+bool IsPseudoFixIdent(const std::string& id) {
+    return id.size() >= 3 && id.front() == '(' && id.back() == ')';
+}
+
+bool IsInterceptPseudoIdent(const std::string& id) {
+    return IsPseudoFixIdent(id) && id.find("INTC") != std::string::npos;
+}
+
+bool IdentEquals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::toupper(static_cast<unsigned char>(a[i])) !=
+            std::toupper(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Rebuild an (INTC) pseudo-fix from the CIFP VI/CI courses.  The previous real
+// fix comes from the route when it is still in the CDU cache (the cache often
+// starts at the active waypoint, so it may be absent); in that case the CIFP
+// row names it and it is resolved through the nav database.
+bool ComputeInterceptForPseudo(CifpDatabase& cifp, NavDatabase& nav,
+                               const std::vector<CduLeg>& legs,
+                               const RouteSnapshot& route, size_t index,
+                               double anchorLat, double anchorLon, double magVar,
+                               double& outLat, double& outLon) {
+    int prev = -1;
+    for (int i = static_cast<int>(index) - 1; i >= 0; --i) {
+        if (!IsPseudoFixIdent(legs[static_cast<size_t>(i)].id) &&
+            route.wpts[static_cast<size_t>(i)].posValid) {
+            prev = i;
+            break;
+        }
+    }
+    int next = -1;
+    for (int i = static_cast<int>(index) + 1;
+         i < static_cast<int>(legs.size()); ++i) {
+        if (!IsPseudoFixIdent(legs[static_cast<size_t>(i)].id) &&
+            route.wpts[static_cast<size_t>(i)].posValid) {
+            next = i;
+            break;
+        }
+    }
+    if (next < 0) return false;
+
+    const RouteWaypoint& nextWpt = route.wpts[static_cast<size_t>(next)];
+    const std::string& nextId = nextWpt.id;
+    double refLat = nextWpt.lat;
+    double refLon = nextWpt.lon;
+    if (prev >= 0) {
+        refLat = (refLat + route.wpts[static_cast<size_t>(prev)].lat) * 0.5;
+        refLon = (refLon + route.wpts[static_cast<size_t>(prev)].lon) * 0.5;
+    }
+
+    std::string icao;
+    if (!cifp.nearestAirportIcao(refLat, refLon, 60.0, icao)) return false;
+
+    const std::vector<CifpInterceptRow>& rows = cifp.interceptsForAirport(icao);
+    bool found = false;
+    double bestDistance = 1.0e30;
+
+    for (const CifpInterceptRow& row : rows) {
+        if (!IdentEquals(row.nextFix, nextId)) continue;
+
+        double prevLat = 0.0;
+        double prevLon = 0.0;
+        if (prev >= 0 && IdentEquals(legs[static_cast<size_t>(prev)].id,
+                                     row.prevFix)) {
+            prevLat = route.wpts[static_cast<size_t>(prev)].lat;
+            prevLon = route.wpts[static_cast<size_t>(prev)].lon;
+        } else if (prev < 0) {
+            std::vector<NavFix> fixes;
+            if (!nav.resolve(std::vector<std::string>{row.prevFix}, anchorLat,
+                             anchorLon, fixes) ||
+                fixes.empty() || !fixes[0].valid) {
+                continue;
+            }
+            prevLat = fixes[0].lat;
+            prevLon = fixes[0].lon;
+        } else {
+            continue;   // a different previous fix: another procedure's row
+        }
+
+        double lat = 0.0;
+        double lon = 0.0;
+        if (!CifpDatabase::ComputeInterceptPoint(
+                row, prevLat, prevLon, nextWpt.lat, nextWpt.lon, magVar,
+                lat, lon)) {
+            continue;
+        }
+        const double toNext = distanceNm(lat, lon, nextWpt.lat, nextWpt.lon);
+        if (!std::isfinite(toNext) || toNext > 20.0) continue;
+        if (toNext < bestDistance) {
+            bestDistance = toNext;
+            outLat = lat;
+            outLon = lon;
+            found = true;
+        }
+    }
+    return found;
+}
+
 } // namespace
 
 CduRouteReader::CduRouteReader() {
@@ -292,7 +403,11 @@ bool CduRouteReader::pageMatchesCache(const CduPage& page) const {
             std::abs(displayed.altFt - cached.altFt) > 50) {
             return false;
         }
-        if (displayed.legDistanceNm > 0.05 && cached.legDistanceNm > 0.05 &&
+        // A dynamic pseudo-fix prints its remaining distance to the intercept,
+        // which changes every poll; comparing it would rescan the CDU
+        // continuously while a VI/CI leg is active.
+        if (!IsPseudoFixIdent(displayed.id) &&
+            displayed.legDistanceNm > 0.05 && cached.legDistanceNm > 0.05 &&
             std::abs(displayed.legDistanceNm - cached.legDistanceNm) > 0.2) {
             return false;
         }
@@ -341,6 +456,11 @@ bool CduRouteReader::syncActiveFromAirnav(double airnavDistanceNm, double bearin
     for (int i = 0; i < count; ++i) {
         const RouteWaypoint& w = route_.wpts[static_cast<size_t>(i)];
         if (!w.posValid) continue;
+        // A dynamic FF757 pseudo-fix ((INTC), (D336C), (500)...) is not a
+        // steerable target: its position moves with the aircraft and matching
+        // it pulled the active index off the real fix (live ZGSZ 33: active
+        // moved onto a phantom (INTC) and the active leg reversed to 158 deg).
+        if (IsPseudoFixIdent(w.id)) continue;
         const double d = distanceNm(lat, lon, w.lat, w.lon);
         if (!std::isfinite(d)) continue;
         const double dDiff = std::abs(d - airnavDistanceNm);
@@ -636,6 +756,17 @@ void CduRouteReader::finishScan(double elapsed) {
              cache_.legs.size());
     } else if (haveNewRoute) {
         int initialActive = 0;
+        // A LEGS page that starts on a dynamic pseudo-fix ((INTC)/(D336C))
+        // must not make that moving point the active target.  Keep the first
+        // real fix on the page instead.
+        if (IsPseudoFixIdent(merged.legs.front().id)) {
+            for (int i = 0; i < static_cast<int>(merged.legs.size()); ++i) {
+                if (!IsPseudoFixIdent(merged.legs[static_cast<size_t>(i)].id)) {
+                    initialActive = i;
+                    break;
+                }
+            }
+        }
         // Waypoint to keep active across the rescan.  A rescan used to reset
         // activeIndex_ to 0 every time, which restarted the page-1/geometry
         // tug-of-war around the ZULS pseudo-fixes.  While the LEGS page is
@@ -667,15 +798,23 @@ void CduRouteReader::finishScan(double elapsed) {
             // a turn dropped the inbound leg and left guidance without the
             // geometry for its fly-by arc (live: the SUPAR scan returned
             // active=0 with SUPAR as wpt[0], right when the 59 deg turn
-            // needed HC606 -> SUPAR).  Search the whole old cache, not only
-            // oldActive: the Airnav sync can move activeIndex_ ahead while the
-            // page is being scanned.
+            // needed HC606 -> SUPAR).
+            //
+            // A pseudo-fix is ambiguous: the same "(INTC)" exists on both the
+            // approach and the missed approach, and the old lookup from the
+            // end of the cache picked the missed-approach one, prepending
+            // [D336C, (D336C)] in front of the approach page (live ZGSZ 33).
+            // Never preserve around a pseudo-fix, and pick the found index
+            // nearest the active one when a real ident appears twice.
             int newFirstIdx = -1;
-            if (!newFirst.empty()) {
-                for (int i = static_cast<int>(cache_.legs.size()) - 1; i >= 0; --i) {
-                    if (cache_.legs[static_cast<size_t>(i)].id == newFirst) {
+            if (!newFirst.empty() && !IsPseudoFixIdent(newFirst)) {
+                int bestDelta = 1 << 30;
+                for (int i = 0; i < static_cast<int>(cache_.legs.size()); ++i) {
+                    if (cache_.legs[static_cast<size_t>(i)].id != newFirst) continue;
+                    const int delta = std::abs(i - oldActive);
+                    if (delta < bestDelta) {
+                        bestDelta = delta;
                         newFirstIdx = i;
-                        break;
                     }
                 }
             }
@@ -692,7 +831,7 @@ void CduRouteReader::finishScan(double elapsed) {
         cache_ = merged;
         cacheValid_ = true;
         activeIndex_ = initialActive;
-        if (!keepActiveId.empty()) {
+        if (!keepActiveId.empty() && !IsPseudoFixIdent(keepActiveId)) {
             int match = -1;
             int bestDelta = 1 << 30;
             for (int i = 0; i < static_cast<int>(cache_.legs.size()); ++i) {
@@ -838,7 +977,16 @@ void CduRouteReader::updateActiveFromScreen(const CduPage& page, double elapsed)
     if (!cacheValid_ || page.page != 1 || page.legs.empty()) return;
     // A MOD/reference page must never move the active waypoint.
     if (!page.activeRoute) return;
-    const std::string& firstId = page.legs.front().id;
+    // While a VI/CI leg is active the FF757 shows its moving "(INTC)" as line
+    // 1.  It is not a fixed waypoint; use the first real fix on the page
+    // instead of pulling the active index onto the pseudo-fix.
+    size_t firstLeg = 0;
+    while (firstLeg < page.legs.size() &&
+           IsPseudoFixIdent(page.legs[firstLeg].id)) {
+        ++firstLeg;
+    }
+    if (firstLeg >= page.legs.size()) return;
+    const std::string& firstId = page.legs[firstLeg].id;
     if (firstId.empty()) return;
 
     // Boeing LEGS page 1 line 1 is the waypoint being flown to right now (the
@@ -926,10 +1074,9 @@ void CduRouteReader::buildSnapshot() {
     route_.wptCount = static_cast<int>(count);
     route_.wpts.resize(count);
 
-    double prevLat = anchorLat;
-    double prevLon = anchorLon;
-    bool prevValid = ValidLatLon(anchorLat, anchorLon);
-
+    // Pass 1: resolve the idents the nav database knows.  Dynamic FF757
+    // pseudo-fixes ((INTC)/(D336C)/(500)) are not fixed navdata fixes and are
+    // handled in pass 2.
     for (size_t i = 0; i < count; ++i) {
         const CduLeg& leg = cache_.legs[i];
         RouteWaypoint& wpt = route_.wpts[i];
@@ -941,11 +1088,41 @@ void CduRouteReader::buildSnapshot() {
         wpt.estSpeedKt = leg.estSpeedKt;
         wpt.speedValid = leg.estSpeedKt > 0 || leg.constraintSpeedKt > 0;
 
-        bool have = fixes.size() > i && fixes[i].valid;
-        if (have) {
+        if (fixes.size() > i && fixes[i].valid) {
             wpt.lat = fixes[i].lat;
             wpt.lon = fixes[i].lon;
-        } else if (prevValid && (leg.legCourseDeg > 0 || dtk > 0.0)) {
+            wpt.posValid = true;
+        }
+    }
+
+    // Pass 2: build the geometry for the unresolved entries.
+    double prevLat = anchorLat;
+    double prevLon = anchorLon;
+    bool prevValid = ValidLatLon(anchorLat, anchorLon);
+
+    for (size_t i = 0; i < count; ++i) {
+        const CduLeg& leg = cache_.legs[i];
+        RouteWaypoint& wpt = route_.wpts[i];
+        bool have = wpt.posValid;
+
+        if (!have && IsInterceptPseudoIdent(leg.id)) {
+            // (INTC) is a moving FMS pseudo-fix: the CDU distance is the
+            // remaining distance to the intercept, not a leg length.  Rebuild
+            // the fixed intercept point from the CIFP VI/CI courses.  If the
+            // geometry cannot be matched, leave it unresolved rather than
+            // turning the moving text into a fixed waypoint (the live ZGSZ 33
+            // failure produced a phantom point and a reversed 158 deg leg).
+            double outLat = 0.0;
+            double outLon = 0.0;
+            if (ComputeInterceptForPseudo(cifp_, nav_, cache_.legs, route_, i,
+                                          anchorLat, anchorLon, magVar, outLat,
+                                          outLon)) {
+                wpt.lat = outLat;
+                wpt.lon = outLon;
+                have = true;
+            }
+        } else if (!have && prevValid &&
+                   (leg.legCourseDeg > 0 || dtk > 0.0)) {
             // Navdata lookup failed (DME-arc and altitude pseudo-fixes such as
             // D323P, D331W or (500) are not in the fix database).  Synthesise
             // the geometry from the leg's OWN CDU course and the distance
@@ -1000,6 +1177,7 @@ void CduRouteReader::buildSnapshot() {
         for (int i = 0; i < static_cast<int>(count); ++i) {
             const RouteWaypoint& w = route_.wpts[static_cast<size_t>(i)];
             if (!w.posValid) continue;
+            if (IsPseudoFixIdent(w.id)) continue;   // moving FMS pseudo-fix
             const double d = distanceNm(lat, lon, w.lat, w.lon);
             if (!std::isfinite(d)) continue;
             const double diff = std::abs(d - airnavDistance);

@@ -31,14 +31,25 @@ namespace lvnv {
 // ---------------------------------------------------------------------------
 // logging
 
-std::ofstream g_logFile;
+// A file-scope std::ofstream runs libstdc++'s iostream initialisation inside
+// DllMain, i.e. before X-Plane ever calls XPluginStart.  If a mismatched
+// libstdc++-6.dll is picked up from PATH that init fails, DllMain returns
+// FALSE and X-Plane logs "Error Code = 1114" and drops the plugin without
+// calling a single entry point.  Creating the stream on first use keeps the
+// load-time code path free of iostream/locale initialisation.
+std::ofstream& LogFile() {
+    static std::ofstream stream;
+    return stream;
+}
+
 std::string g_logPath;
 bool g_logFailed = false;
 
 void LogLine(const std::string& line) {
-    if (g_logFile.is_open()) {
-        g_logFile << line << "\n";
-        g_logFile.flush();
+    std::ofstream& logFile = LogFile();
+    if (logFile.is_open()) {
+        logFile << line << "\n";
+        logFile.flush();
     }
     std::string dbg = "[757LVNAV+] " + line + "\n";
     XPLMDebugString(dbg.c_str());
@@ -342,6 +353,10 @@ struct Published {
     int activeWpt = -1;
     int activeLeg = -1;
     int nextLeg = -1;
+    float routeFirstLat = 0.0f;
+    float routeFirstLon = 0.0f;
+    float routeLastLat = 0.0f;
+    float routeLastLon = 0.0f;
     int apMode = 0;
     int rollMode = 0;
     int pitchMode = 0;
@@ -420,6 +435,10 @@ void RegisterPublished() {
     g_pub.refs.push_back(RegisterInt("757lvnv/active_wpt", &g_pub.activeWpt, false));
     g_pub.refs.push_back(RegisterInt("757lvnv/active_leg", &g_pub.activeLeg, false));
     g_pub.refs.push_back(RegisterInt("757lvnv/next_leg", &g_pub.nextLeg, false));
+    g_pub.refs.push_back(RegisterFloat("757lvnv/route/first_lat", &g_pub.routeFirstLat));
+    g_pub.refs.push_back(RegisterFloat("757lvnv/route/first_lon", &g_pub.routeFirstLon));
+    g_pub.refs.push_back(RegisterFloat("757lvnv/route/last_lat", &g_pub.routeLastLat));
+    g_pub.refs.push_back(RegisterFloat("757lvnv/route/last_lon", &g_pub.routeLastLon));
     g_pub.refs.push_back(RegisterInt("757lvnv/ap_mode", &g_pub.apMode, false));
     g_pub.refs.push_back(RegisterInt("757lvnv/roll_mode", &g_pub.rollMode, false));
     g_pub.refs.push_back(RegisterInt("757lvnv/pitch_mode", &g_pub.pitchMode, false));
@@ -2107,6 +2126,17 @@ void UpdateStatusFromResults(const LnavResult& ln, const VnavResult& vn,
     g_pub.activeWpt = r.activeWpt;
     g_pub.activeLeg = r.activeLeg;
     g_pub.nextLeg = r.nextLeg;
+    const RouteWaypoint* firstValid = nullptr;
+    const RouteWaypoint* lastValid = nullptr;
+    if (r.valid) {
+        for (const auto& w : r.wpts) if (w.posValid) { firstValid = &w; break; }
+        for (auto it = r.wpts.rbegin(); it != r.wpts.rend(); ++it)
+            if (it->posValid) { lastValid = &*it; break; }
+    }
+    g_pub.routeFirstLat = firstValid ? static_cast<float>(firstValid->lat) : 0.0f;
+    g_pub.routeFirstLon = firstValid ? static_cast<float>(firstValid->lon) : 0.0f;
+    g_pub.routeLastLat = lastValid ? static_cast<float>(lastValid->lat) : 0.0f;
+    g_pub.routeLastLon = lastValid ? static_cast<float>(lastValid->lon) : 0.0f;
     g_pub.apMode = g_status.apMode;
     g_pub.rollMode = g_status.rollMode;
     g_pub.pitchMode = g_status.pitchMode;
@@ -2615,9 +2645,9 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
 
     g_logPath = lvnv::SystemPath() + "Output/757LVNAVPlus.log";
     if (lvnv::EnsureParentDirectory(g_logPath)) {
-        g_logFile.open(g_logPath, std::ios::trunc);
+        lvnv::LogFile().open(g_logPath, std::ios::trunc);
     }
-    if (!g_logFile.is_open()) g_logFailed = true;
+    if (!lvnv::LogFile().is_open()) g_logFailed = true;
 
     lvnv::Logf("%s v%s starting", LVNV_NAME, LVNV_VERSION);
     lvnv::Logf("license: free to redistribute (original or modified, incl. commercial); "
@@ -2673,8 +2703,8 @@ PLUGIN_API void XPluginStop(void) {
         XPLMDestroyWindow(lvnv::g_statusWindow);
         lvnv::g_statusWindow = nullptr;
     }
-    if (lvnv::g_logFile.is_open()) {
-        lvnv::g_logFile.close();
+    if (lvnv::LogFile().is_open()) {
+        lvnv::LogFile().close();
     }
 }
 
