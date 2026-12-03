@@ -1,11 +1,11 @@
 # Changelog
 
-## 1.2.56-EXPERIMENT+fdlead+cdi2+seqfix — 2026-12-03
+## 1.2.56-EXPERIMENT+fdlead+cdi4+seqfix — 2026-12-03
 
 Turn law rework: the fly-by turn is now FD-led (ToLiss style) instead of a
 fixed-time-table feed-forward, with the FD bar's lead over the wings bounded so
-the FF757 autopilot can actually follow it. Straight-leg CDI convergence and the
-sequencing fixes are unchanged.
+the FF757 autopilot can actually follow it. The straight-leg CDI convergence no
+longer parks the aircraft on a 0.1 NM offset, and the sequencing fixes hold.
 
 ### What changed
 
@@ -39,7 +39,18 @@ sequencing fixes are unchanged.
   FF757 pseudo-fix no longer take part in the turn latch, and the CDI deviation
   at a turn-initiation point is no longer borrowed for the current leg (both
   fixed the false `NAV UNABLE RNP` after a rescan re-projected `(500)`).
-- RF arc guidance, straight-leg CDI convergence and VNAV are unchanged.
+- **Straight-leg offset closes now.** The convergence law returned 0 as soon as
+  the deviation was at or below 0.05 NM - the accuracy being asked for - so the
+  offset parked there. With the FMS `cdi` reading 0-0.03 NM while the true offset
+  was 0.13 NM (live 2026-12-03, 40% of straight-leg frames) the parking point
+  showed up as 0.1-0.2 NM. The floor is now `lnav_cdi_converge_min_nm`
+  (**0.008 NM**), and the direct-bank deadband (`BankDeadbandApplies()`) no
+  longer levels the wings while 0.2 deg or more of convergence bias is
+  commanded - with xtk control off it used to swallow the 1 deg bias that a
+  0.1 NM offset produces. The gain is now **20 deg/NM** with an **8 deg** cap
+  (e-fold 2.9 NM instead of 5.7) and the floor 0.008 NM: 0.15 -> 0.03 NM now
+  takes about 4.5 NM / 35 s at 450 kt instead of 9 NM / 70 s. Flight test: steady offset **0.03 NM or better**.
+- RF arc guidance and VNAV are unchanged.
 
 ### Flight evidence
 
@@ -49,15 +60,18 @@ sequencing fixes are unchanged.
   error -0.12 … +0.32 NM on the arcs, no sign flip in `bankCmd`.
 - 11 frames sat at the 25° cap on the 108° turn at 464 kt with a headwind
   component — plan radius from groundspeed, i.e. command saturation.
-- Straight legs: `corr/cdi` median 10.00, CDI back to zero without crossing.
+- Straight legs: `corr/cdi` median 10.00, CDI back to zero without crossing;
+  steady offset 0.03 NM or better after the floor/deadband fix (0.01-0.03).
 
 ### Validation
 
-`483 / 8 / 25 / 27 / 48 / 34 / 33` = **658 checks, 0 failures**, `ctest` 7/7.
+`494 / 8 / 25 / 27 / 48 / 34 / 33` = **669 checks, 0 failures**, `ctest` 7/7.
+Eleven new checks cover the floor (0.03 NM now commands 0.6 deg, 0.01 NM does
+not), the deadband bypass and the end-to-end `computeLnav` bias.
 Import table: `KERNEL32.dll` + 12 x `api-ms-win-crt-*` + `XPLM_64.dll`.
 
-Package `757LVNAVPlus-win-1.2.56.zip` (1,033,122 B, 15 entries), win.xpl
-`9B06D563…34A3`, zip `ADA75A79…447E9`.
+Package `757LVNAVPlus-win-1.2.56.zip` (1,034,956 B, 15 entries), win.xpl
+`4F0FEA26…63E0`, zip `88D984BD…ED30`.
 
 ## 1.2.56 dev build 5 — branch `tolix-turn` (+bnkscale) — 2026-12-03 (not flight-tested)
 

@@ -283,9 +283,10 @@ inline double FdTurnArcBankDeg(double weight, double arcBankDeg,
 inline double GpsCdiConvergeDeg(double correctionNm, double distanceNm,
                                 double gain, double maxDeg,
                                 double courseDiffDeg, bool enabled,
-                                double degPerNm = 0.0) {
+                                double degPerNm = 0.0,
+                                double minNm = 0.05) {
     if (!enabled || !std::isfinite(correctionNm) ||
-        std::abs(correctionNm) <= 0.05 || !std::isfinite(courseDiffDeg) ||
+        std::abs(correctionNm) <= minNm || !std::isfinite(courseDiffDeg) ||
         std::abs(courseDiffDeg) > 10.0) {
         return 0.0;
     }
@@ -305,6 +306,24 @@ inline double GpsCdiConvergeDeg(double correctionNm, double distanceNm,
 // leg course are sufficient to steer.  Reporting/monitoring still uses xtk.
 inline double ControlXtkNm(double xtkNm, bool enabled) {
     return enabled ? xtkNm : 0.0;
+}
+
+// The direct-bank deadband exists to ignore sub-degree track jitter.  With
+// lnav_xtk_control_enable=0 the cross-track term is identically zero, so the
+// old test "track error < deadband => level the wings" also killed the standing
+// CDI convergence bias: at 0.1 NM the bias is 1 deg, the wings were levelled as
+// soon as the track came within 0.5 deg of the biased target, and the offset
+// parked there (live 2026-12-03: 0.11-0.16 NM that never closed).  The deadband
+// is therefore only applied while no convergence bias is being asked for.
+constexpr double kBankDeadbandBiasDeg = 0.2;   // 0.02 NM at the 10 deg/NM law
+
+inline bool BankDeadbandApplies(double trackErrDeg, double convergeBiasDeg,
+                                double deadbandDeg) {
+    if (!std::isfinite(trackErrDeg) || !std::isfinite(convergeBiasDeg)) {
+        return false;
+    }
+    if (std::abs(convergeBiasDeg) >= kBankDeadbandBiasDeg) return false;
+    return std::abs(trackErrDeg) < deadbandDeg;
 }
 
 // Suppress cross-track in the bank command briefly after leaving a fly-by arc.

@@ -91,6 +91,7 @@ void Config::clampValues() {
     lnavCdiConvergeEnable = std::clamp(lnavCdiConvergeEnable, 0.0, 1.0);
     lnavCdiConvergeMaxDeg = std::clamp(lnavCdiConvergeMaxDeg, 0.0, 20.0);
     lnavCdiConvergeGainDegPerNm = std::clamp(lnavCdiConvergeGainDegPerNm, 0.0, 40.0);
+    lnavCdiConvergeMinNm = std::clamp(lnavCdiConvergeMinNm, 0.0, 0.2);
     lnavBankArcRadialGain = std::clamp(lnavBankArcRadialGain, 0.0, 30.0);
     lnavBankArcRadialDamp = std::clamp(lnavBankArcRadialDamp, 0.0, 30.0);
     lnavBankArcRadialMaxDeg = std::clamp(lnavBankArcRadialMaxDeg, 0.0, 15.0);
@@ -204,6 +205,7 @@ bool Config::load(const std::string& path) {
         else if (key == "lnav_cdi_converge_enable") { if (parseDouble(value, d)) lnavCdiConvergeEnable = d; }
         else if (key == "lnav_cdi_converge_max_deg") { if (parseDouble(value, d)) lnavCdiConvergeMaxDeg = d; }
         else if (key == "lnav_cdi_converge_gain_deg_per_nm") { if (parseDouble(value, d)) lnavCdiConvergeGainDegPerNm = d; }
+        else if (key == "lnav_cdi_converge_min_nm") { if (parseDouble(value, d)) lnavCdiConvergeMinNm = d; }
         else if (key == "lnav_bank_arc_radial_gain") { if (parseDouble(value, d)) lnavBankArcRadialGain = d; }
         else if (key == "lnav_bank_arc_radial_damp") { if (parseDouble(value, d)) lnavBankArcRadialDamp = d; }
         else if (key == "lnav_bank_arc_radial_max_deg") { if (parseDouble(value, d)) lnavBankArcRadialMaxDeg = d; }
@@ -328,6 +330,7 @@ bool Config::save(const std::string& path) const {
     out << "lnav_cdi_converge_enable=" << lnavCdiConvergeEnable << "\n";
     out << "lnav_cdi_converge_max_deg=" << lnavCdiConvergeMaxDeg << "\n";
     out << "lnav_cdi_converge_gain_deg_per_nm=" << lnavCdiConvergeGainDegPerNm << "\n";
+    out << "lnav_cdi_converge_min_nm=" << lnavCdiConvergeMinNm << "\n";
     out << "lnav_bank_arc_radial_gain=" << lnavBankArcRadialGain << "\n";
     out << "lnav_bank_arc_radial_damp=" << lnavBankArcRadialDamp << "\n";
     out << "lnav_bank_arc_radial_max_deg=" << lnavBankArcRadialMaxDeg << "\n";

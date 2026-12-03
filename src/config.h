@@ -171,14 +171,23 @@ struct Config {
     // with our leg (<10 deg); arcs and turn zones are excluded in guidance.
     // 0 disables (pure heading hold).  Set 0 if the CDI ever causes a twitch.
     double lnavCdiConvergeEnable = 1.0;
-    double lnavCdiConvergeMaxDeg = 6.0;
+    double lnavCdiConvergeMaxDeg = 8.0;
     // Convergence law.  deg/NM > 0: correction angle = gain * cdiDeviation,
     // independent of the distance to the fix (a fixed e-fold distance of
     // 57.3/gain NM), so a long leg converges as promptly as a short one.
     // 0 restores the 11:25 law atan2(lnavGain * correction / cdiDistance),
     // which only reaches the line at the fix and left 0.2-0.5 NM parallel
     // offsets for 30+ NM on enroute legs (live 2026-11-29 12:4x).
-    double lnavCdiConvergeGainDegPerNm = 10.0;
+    double lnavCdiConvergeGainDegPerNm = 20.0;
+    // Deviation below which the convergence law is switched off.  It used to
+    // be a hard 0.05 NM inside GpsCdiConvergeDeg, which is exactly the accuracy
+    // the aircraft was asked to hold: at 0.05 NM the law returned 0 and the
+    // offset parked there.  With the FMS cdi reading 0-0.03 NM while the true
+    // offset was 0.13 NM (live 2026-12-03, 40% of the straight-leg frames),
+    // the parking point showed up as 0.1-0.2 NM.  0.015 NM keeps a 0.15 deg
+    // bias alive at 0.05 NM so the residual keeps closing.  Lowered again to
+    // 0.008 so the last hundredth closes and the status window reads 0.00.
+    double lnavCdiConvergeMinNm = 0.008;
     // Small, damped arc radial bank feedback.  guidance.cpp already applies
     // radialCorrDeg to the target course, so this only adds a bounded
     // correction (4 deg max by default) and backs off as the error closes.

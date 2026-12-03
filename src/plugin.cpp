@@ -1297,8 +1297,15 @@ double ComputeBankTarget(double dt) {
             g_config.lnavBankMaxDeg);
 
         // Do not chase sub-degree track jitter / centimetre cross-track noise in
-        // turbulence.  The deadband is small enough not to affect a real deviation.
-        if (std::abs(trackErr) < g_config.lnavBankDeadbandDeg &&
+        // turbulence - but do not throw away the standing CDI convergence bias
+        // either (see BankDeadbandApplies in guidance.h): with xtk control off
+        // the old test levelled the wings as soon as the track came within the
+        // deadband of the biased course, which parked the cross-track at
+        // 0.1-0.2 NM.
+        const double convergeBias =
+            normalize180(g_lnav.desiredCourseMagDeg - g_lnav.baseCourseMagDeg);
+        if (BankDeadbandApplies(trackErr, convergeBias,
+                                g_config.lnavBankDeadbandDeg) &&
             std::abs(xtkForBank) < g_config.lnavBankDeadbandNm) {
             bank = 0.0;
         }

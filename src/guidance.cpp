@@ -1550,7 +1550,8 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                             cdiCorrection, cdi.distanceNm, cfg.lnavGain,
                             cfg.lnavCdiConvergeMaxDeg,
                             normalize180(courseMag - cdi.courseMagDeg), true,
-                            cfg.lnavCdiConvergeGainDegPerNm);
+                            cfg.lnavCdiConvergeGainDegPerNm,
+                            cfg.lnavCdiConvergeMinNm);
                         if (cdiConverge != 0.0) out.cdiCorrectionNm = cdiCorrection;
                         desiredTrue = normalize360(desiredTrue + cdiConverge);
                     }

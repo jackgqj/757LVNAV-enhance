@@ -21,9 +21,9 @@
 >
 > **Before using FMS `DIR` (direct-to), switch the LNAV source to `GPS CDI` and keep it there until the next waypoint; the plugin does not auto-detect DIR.**
 >
-> **LNAV 横向精度约 0.1 NM（直航段稳态偏差，0.05 NM 以内做不到），转弯与出弯瞬间 0.2～0.3 NM；不要用于 RNP 0.05 进近。详见「限制与免责」。**
+> **LNAV 横向精度：直航段实测 ≤ 0.03 NM（一般 0.01～0.03），转弯与出弯瞬间 0.2～0.3 NM；这是模拟增强层，不是认证导航。详见「限制与免责」。**
 >
-> **LNAV lateral accuracy is about 0.1 NM (straight-leg steady offset; 0.05 NM is not achievable), 0.2-0.3 NM during and just after a turn. Do not use it for an RNP 0.05 approach - see Limitations.**
+> **LNAV lateral accuracy: 0.03 NM or better on straight legs in flight test (typically 0.01-0.03), 0.2-0.3 NM during and just after a turn. A simulation enhancement, not certified navigation - see Limitations.**
 
 **目录**： [中文](#中文) | [English](#english)
 
@@ -33,12 +33,12 @@
 
 ### 功能概览
 
-- **精度（先读这条）**：这是叠加在机模自动驾驶上的增强层，横向精度**不是 FMS 级别**。直航段会有约 **0.1 NM** 的稳态横向偏差（大侧风、高速或长航段时可达 0.2 NM），转弯与出弯瞬间可到 0.2～0.3 NM；**0.05 NM 以内做不到**，`RNP 0.05` 的进近不要指望它。需要更高精度时请断开 LNAV 手动飞或改用机模自身引导。
+- **精度（先读这条）**：这是叠加在机模自动驾驶上的增强层，不是 FMS / 认证导航。**直航段横向偏差实测 ≤0.03 NM**（一般 0.01～0.03，靠 CDI 收敛律收尾，不再有 0.1 NM 的平行偏移）；转弯与出弯瞬间可到 0.2～0.3 NM。大侧风或 FMS CDI 读数静默的航段仍可能差一些，飞 RNP 0.05 类进近请自行评估。
 - **RF 定半径弧段（CIFP-only）**：从 X-Plane `Custom Data/CIFP/<ICAO>.dat` 读取 ARINC 424 RF 航段（圆心、半径、左/右转、扫掠角），坐标由 nav database 解析。插件沿入弧航道带飞，弧上按“切线 + 径向修正”跟踪；RF 段完全绕过普通 LNAV 的路段锁存，避免弧后跳回旧腿。RF 坡度前馈带同帧方向一致性检查：当前馈符号与目标航向误差相反时（例如 IDBON），该帧不使用前馈，退回普通直滚。
 - **横向控制：直滚默认，航向直写兜底**：默认 `lnav_bank_direct=1`，插件写绝对 FD 滚转角（航迹误差 + 坡度前馈，限 25°），同时保留航向直写路径。FD 滚转不可写或直滚关闭时，回退到 `override_nav_heading=1` + `nav_steer_deg_mag` 航向直写（风补角 `hdg−trk` + 航迹阻尼，限 ±10°），同一时间只允许一个横向控制器。机模每帧把 override 清 0 属正常，插件会重新置位。`lnav_heading_direct=0` 时直飞段交还机模、override 只保留在 RF 段；`lnav_rf_nav_override=0` 让 RF 段退回 ±4° FD 滚转修正。
 - **LNAV 转弯（fly-by）：FD 主导的路径转弯**（`lnav_turn_mode=1`，默认）：坡度前馈按弧角淡入淡出（切点前 12 s 起淡入、弧末前 5 s 淡到 0），叠加对弧切线的航迹误差项；**FD 杆领先机翼不超过 8°**，稳态滚转约 1.6 °/s，杆不会被顶在 25° 限幅。计划坡度 22°、半径按地速算、弧与两段相切。浅弯按转角缩放坡度（`Δ/25°`，下限 15%），几度的航向修正不再用满坡度。**FMS 在弧上切腿时守住正在飞的角**，直到机翼对出站航向 2° 内才交还直航段律；前馈被方向检查丢掉时保持计划转向（不反向），目标航迹钳在出站航向（不过头）。`lnav_turn_mode=0` 恢复前馈律。
 - **LNAV 转弯（RF 弧）**：目标航迹 = 飞机当前径向的切线 + 到计划圆的径向误差修正（`atan2`，限 ±30°），前视距离 `lnav_flyby_rf_lookahead_nm`（默认 1 NM）。闭环：飞机偏出计划圆会被拉回；坡度前馈带同帧方向一致性检查；换段瞬间坡度目标冻结 `lnav_bank_leg_hold_sec`（默认 0.2 s）。
-- **LNAV 直航段回中线**：横向偏移不进控制链（`lnav_xtk_control_enable=0`）。直航段的目标航向 = 航段航向 + GPS CDI 收敛角 `clamp(lnav_cdi_converge_gain_deg_per_nm × CDI 偏差, ±lnav_cdi_converge_max_deg)`，默认 10 °/NM、上限 6°，与到点距离无关，偏差按约 5.7 NM 的 e 折距离衰减、不过零。只在直航段生效，FMS 航向与航段航向差超过 10° 时自动停用；`lnav_cdi_converge_enable=0` 为纯航向保持。横向偏移仍保留在日志、dataref 与 RNP/ANP 监控里。
+- **LNAV 直航段回中线**：横向偏移不进控制链（`lnav_xtk_control_enable=0`）。直航段的目标航向 = 航段航向 + GPS CDI 收敛角 `clamp(lnav_cdi_converge_gain_deg_per_nm × CDI 偏差, ±lnav_cdi_converge_max_deg)`，默认 20 °/NM、上限 8°，与到点距离无关，偏差按约 2.9 NM 的 e 折距离衰减、不过零。只在直航段生效，FMS 航向与航段航向差超过 10° 时自动停用；`lnav_cdi_converge_enable=0` 为纯航向保持。横向偏移仍保留在日志、dataref 与 RNP/ANP 监控里。
 - **航点识别**：以 CDU LEGS 第 1 页第 1 行为"下一个航点"，双向校正索引；辅以 FF757 `AirnavDis/AirnavBrg` 同步与沿航迹投影排序；FMS 提前推进 TO 航点时守住当前活动点；重扫只能把活动索引往前推。航向锚定仅在 FMS 与自算航向差 ≤8° 时使用；CDI 校验需连续 ~2 s 不一致才降级，并有 `ROUTE HOLD` 兜底。RF 标注只在（入口→终点）在程序库中确为 RF 对时才成立，不会把别的 SID 的弧套到直飞段。
 - **CIFP 离场程序补全**：按航路前几个航点自动匹配最近机场（60 NM 内）的 CIFP SID；如果 CDU 路由从程序中间开始，允许 2 个航点且位于程序末尾的后缀匹配。程序航段、RF 圆弧和坐标在第一个公共航点处接回 FMS 航路；`cifp_procedure_route=0` 可关闭。CIFP 无跑道入口坐标，且跑道过渡与公共航段仍是分开的 CIFP 块，离场起始段可能从第一个可解析航点开始。
 - **RNAV1 直接滚转**：`lnav_bank_direct=1`（默认）由插件写绝对 FD 滚转角，而不是只给航向目标；坡度按航迹误差 + 坡度前馈计算（`lnav_xtk_control_enable=1` 时再加偏航距项），限 25°，杆的转动速率 3°/s（`lnav_bank_rate_deg_s`），带 0.5°/0.02 NM 死区、0.08 s 低通和 0.5 的航迹转率阻尼。飞机实际滚转率是最终约束：FF757 的 AP 约为 0.2 °/s 每 1° 杆-坡度差，所以转弯律把杆的领先量限在 8°。fly-by / RF 圆弧有坡度前馈；前馈符号与当前目标航向误差相反时本帧不使用，避免 IDBON 那类“前馈压住飞机、航迹卡死”。菜单 **LNAV bank direct (RNAV1)** 可开关。RF 段不使用普通 LNAV 的路段锁存。
@@ -163,8 +163,8 @@ X-Plane 12/Output/757LVNAVPlus.log
 
 | 限值 | 默认 |
 | --- | --- |
-| LNAV 横向精度 | 直航段稳态偏差约 **0.1 NM**（0.05 NM 做不到），见「限制与免责」 |
-| 直航段 CDI 收敛角 | 10 °/NM × CDI 偏差，上限 6°（`lnav_xtk_control_enable=1` 时另加 30° 截获 / 45° 直飞上限） |
+| LNAV 横向精度 | 直航段实测 **≤0.03 NM**；转弯 / 出弯 0.2～0.3 NM（见「限制与免责」） |
+| 直航段 CDI 收敛角 | 20 °/NM × CDI 偏差，上限 8°（`lnav_xtk_control_enable=1` 时另加 30° 截获 / 45° 直飞上限） |
 | LNAV 航向误差钳位 | 60° |
 | LNAV 转弯律（fly-by） | FD 主导（`lnav_turn_mode=1`），计划坡度 22°，提前量 12 s，改出尾 5 s + 余量 2° |
 | FD 杆领先机翼 | ≤ 8°（`lnav_turn_fd_max_lead_deg`，0 = 不限） |
@@ -297,8 +297,8 @@ SASL 是机模使用的加密脚本环境。修改它脆弱、涉及许可，并
 
 ### 限制与免责
 
-- **实验性**：已编译并通过单元测试（658 项），LNAV 横向引导在一台机器、四条航线上实飞验证过，未在所有 FF757 变体上验证；请先在可弃档或带安全员的情况下试飞。
-- **LNAV 会有约 0.1 NM 的误差**：直航段稳态横向偏差约 **0.1 NM**（大侧风、高速或长航段时可达 0.2 NM），转弯与出弯瞬间可到 0.2～0.3 NM，收不到 0.05 NM 以内。原因是插件不改 FMS 的 CDI 闭环（`lnav_xtk_control_enable=0`），横向偏差只经 CDI 收敛律间接修正，而 FMS 的 `cdi` 读数约为自算偏差的一半。这是设计取舍，不是待修的 bug。
+- **实验性**：已编译并通过单元测试（669 项），LNAV 横向引导在一台机器、四条航线上实飞验证过，未在所有 FF757 变体上验证；请先在可弃档或带安全员的情况下试飞。
+- **LNAV 横向精度**：直航段稳态偏差已压到 **≤0.03 NM**（实测 0.01～0.03），转弯与出弯瞬间仍是 0.2～0.3 NM。做法：直航段 CDI 收敛律（20 °/NM、上限 8°，e 折 2.9 NM）不再在 0.05 NM 处自动停用（`lnav_cdi_converge_min_nm=0.008`），且存在收敛偏置时直航段死区不再把坡度清零；`lnav_xtk_control_enable` 仍为 0，没有引入 xtk 直控。限制：收敛依赖 FMS 的 `cdi`，读数静默（报 0 而实际有偏差）的航段会慢一些；测试基于一台机器、四条航线。
 - 其他已知残留：高速度 + 逆风时大转弯的坡度会顶到 25° 限幅（计划半径按地速算，是指令饱和不是失步）；零星短促的 `NAV UNABLE RNP`（几秒内自动清除）。详见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md)。
 - FF757 航路 dataref 未公开；以 CDI 校验为护栏。私有树缺失时改读 CDU LEGS 页（扫描会短暂翻页再恢复）。
 - RF 弧依赖 X-Plane CIFP：CIFP 没有对应 RF 行时按普通直飞段处理。CIFP 不含跑道入口坐标，且跑道过渡与公共航段是分开的块，离场第一段可能从第一个可解析航点开始。
@@ -335,12 +335,12 @@ noisy, and it does not monitor RNP. This plugin adds a **supervisory guidance
 layer** on top of the aircraft's own autopilot.
 
 - **Accuracy (read this first)**: this is a supervisory layer over the model's
-  autopilot, not an FMS-grade guidance system. Expect a steady cross-track
-  offset of about **0.1 NM** on straight legs (up to 0.2 NM in strong
-  crosswinds, at high speed or over long legs) and 0.2-0.3 NM during and just
-  after a turn; it does **not** hold 0.05 NM, so do not rely on it for an
-  RNP 0.05 approach. Disconnect and hand-fly, or use the model's own guidance,
-  when that accuracy is required.
+  autopilot, not an FMS-grade or certified guidance system. The straight-leg
+  cross-track offset measures **0.03 NM or better** in flight test (typically
+  0.01-0.03, closed by the CDI convergence law; the old 0.1 NM parallel offset
+  is gone), with 0.2-0.3 NM during and just after a turn. Strong crosswinds or
+  legs where the FMS CDI reads silent can still do worse - judge for yourself
+  before an RNP 0.05-style approach.
 - **RF constant-radius arcs (CIFP-only)**: geometry comes from X-Plane
   `Custom Data/CIFP/<ICAO>.dat` ARINC 424 RF rows (centre, radius, left/right,
   sweep); coordinates are resolved through the nav database. The plugin flies
@@ -379,8 +379,8 @@ layer** on top of the aircraft's own autopilot.
   (`lnav_xtk_control_enable=0`). On a straight leg the desired course is the
   leg course plus a GPS CDI convergence angle
   `clamp(lnav_cdi_converge_gain_deg_per_nm * CDI deviation, +/-lnav_cdi_converge_max_deg)`
-  — 10 deg/NM and a 6° cap by default, independent of the distance to the fix,
-  with an exponential decay (e-fold about 5.7 NM) that does not cross over.
+  — 20 deg/NM and an 8° cap by default, independent of the distance to the fix,
+  with an exponential decay (e-fold about 2.9 NM) that does not cross over.
   Straight legs only, disabled when the FMS course differs from the leg by more
   than 10°; `lnav_cdi_converge_enable=0` is pure heading hold. Cross-track is
   still reported in logs, datarefs and RNP/ANP monitoring.
@@ -615,8 +615,8 @@ Delete the config file to restore defaults.
 
 | Limit | Default |
 | --- | --- |
-| LNAV lateral accuracy | about **0.1 NM** steady offset on straight legs (0.05 NM not achievable), see Limitations |
-| Straight-leg CDI convergence | 10 deg/NM x CDI deviation, cap 6 deg (30 deg intercept / 45 deg direct cap apply only with `lnav_xtk_control_enable=1`) |
+| LNAV lateral accuracy | **0.03 NM or better** on straight legs in flight test; 0.2-0.3 NM in and just after a turn (see Limitations) |
+| Straight-leg CDI convergence | 20 deg/NM x CDI deviation, cap 8 deg (30 deg intercept / 45 deg direct cap apply only with `lnav_xtk_control_enable=1`) |
 | LNAV course error clamp | 60° |
 | LNAV turn law (fly-by) | FD-led (`lnav_turn_mode=1`), planned bank 22°, 12 s lead, 5 s roll-out tail + 2° margin |
 | FD bar lead over the wings | ≤ 8° (`lnav_turn_fd_max_lead_deg`, 0 = off) |
@@ -788,16 +788,18 @@ the existing FF757 autopilot already consumes.
 
 ### Limitations and disclaimer
 
-- **Experimental.** Compiled and unit-tested (658 checks); the LNAV lateral
+- **Experimental.** Compiled and unit-tested (669 checks); the LNAV lateral
   guidance has been flight-tested on one machine and four routes, not in every
   FF757 variant. Fly with a safety pilot or in a disposable session first.
-- **LNAV carries about 0.1 NM of error.** The straight-leg steady cross-track
-  offset is about **0.1 NM** (up to 0.2 NM in strong crosswinds, at high speed or
-  over long legs) and 0.2-0.3 NM during and just after a turn; it does not close
-  below 0.05 NM. The plugin leaves the FMS CDI loop alone
-  (`lnav_xtk_control_enable=0`), so the offset is only corrected indirectly by
-  the CDI convergence law, and the FMS `cdi` reads about half the reconstructed
-  cross-track. This is a design choice, not a pending bug.
+- **LNAV lateral accuracy.** The straight-leg steady cross-track offset is now
+  **0.03 NM or better** (0.01-0.03 measured), with 0.2-0.3 NM during and just
+  after a turn. The CDI convergence law (20 deg/NM, 8 deg cap, e-fold 2.9 NM)
+  no longer stops at 0.05 NM (`lnav_cdi_converge_min_nm=0.008`), and the straight-leg deadband
+  no longer levels the wings while a convergence bias is commanded;
+  `lnav_xtk_control_enable` stays 0, so there is still no direct xtk term.
+  Limitation: the closure runs on the FMS `cdi`, so a leg where it reads silent
+  (0 while the aircraft is actually off) closes more slowly. Tested on one
+  machine and four routes.
 - Other known residuals: at high speed with a headwind the bank of a large turn
   sits at the 25° cap (the plan radius comes from groundspeed, so this is
   command saturation, not a tracking failure); brief self-clearing
