@@ -24,25 +24,69 @@ struct Config {
     double lnavDirectInterceptDeg = 45.0;
     double lnavXtkBlendNm = 2.5;
     // Scales the fly-by arc radius.  1.0 = steady arc at the scheduled fly-by
-    // bank, tangent to both legs.  >1 flies a wider, shallower arc that starts
-    // earlier but still rolls out tangent (no built-in cross-track); <1 flies
-    // a tighter, steeper arc that starts later.
-    double lnavTurnLeadFactor = 1.4;
+    // bank, tangent to both legs (the ToLiss geometry: the ND draws exactly
+    // this arc and the aircraft flies it).  >1 flies a wider, shallower arc
+    // that starts earlier but still rolls out tangent; <1 flies a tighter,
+    // steeper arc that starts later.
+    double lnavTurnLeadFactor = 1.0;
+    // Turn law selector.
+    //   0 = legacy feed-forward: on entering the turn zone the FD bank steps
+    //       straight to the arc's bank (plus small corrections) and the
+    //       course target jumps by atan2(radialErr, 1 NM).
+    //   1 = FD-led path turn (ToLiss style): the FD target is a continuous
+    //       function of the aircraft's position on the planned path.  The
+    //       curvature feed-forward fades in over the first part of the arc
+    //       and out over the roll-out window, and track error against the
+    //       arc tangent drives the rest, so the FD bar leads the aircraft
+    //       and the aircraft follows it (roll timing comes from the path,
+    //       not from the moment the turn zone is entered).
+    double lnavTurnMode = 1.0;
+    // FD-led turn: bank per degree of track error against the arc tangent.
+    // 2.5 trims the roll-in lag in ~2 s of arc; 4.0 is no better.
+    double lnavTurnFdKTrack = 2.5;
+    // FD-led turn: look-ahead (NM) in atan2(radialErr, L) for the arc tangent
+    // target.  2 NM keeps a 0.15 NM radial error at ~4 deg instead of the
+    // 8 deg step the 1 NM RF look-ahead produced at zone entry.
+    double lnavTurnFdRadialLookaheadNm = 2.0;
+    // FD-led turn: seconds before the tangent point at which the turn zone
+    // opens and the feed-forward starts to fade in.  The bank must be
+    // established when the aircraft reaches the circle.  The FF757 rolls at
+    // ~0.2 deg/s per degree of FD lead, so with an 8 deg lead limit the
+    // roll-in to 22 deg takes ~14 s: 12 s puts ~12 deg of bank on at the
+    // tangent point (3 s: ~1 deg, 0.33 NM outside the arc in the 06:2x flight).
+    double lnavTurnFdRollInLeadSec = 12.0;
+    // FD-led turn: the FD bar may lead the wings by at most this many degrees
+    // (either direction) while the arc owns the bank.  The FF757 autopilot
+    // rolls at ~0.2 deg/s per degree of gap; without the limit the FD bar ran
+    // 12-15 deg ahead of the roll and pinned itself at the 25 deg limit
+    // (2026-12-02).  8 deg gives a steady ~1.6 deg/s roll with the bar just
+    // ahead, like ToLiss (5-7 deg).  0 disables the limit.
+    double lnavTurnFdMaxLeadDeg = 8.0;
+    // FD-led turn: seconds before the arc end at which the feed-forward has
+    // faded to zero.  The bank lags the FD bar by ~5 s.
+    double lnavTurnFdRollOutTailSec = 5.0;
+    // FD-led turn: seconds of arc over which the feed-forward fades in.
+    double lnavTurnFdRollInSec = 2.0;
+    // FD-led turn: roll-out.  The feed-forward fades out over (turn rate x
+    // arc bank / roll rate the autopilot sustains, plus this margin in
+    // degrees) so the aircraft rolls out ON the outbound course.
+    double lnavTurnFdRollOutMarginDeg = 2.0;
+    // EXPERIMENTAL: use the RF ARC closed-loop tangent law on ordinary
+    // fly-by arcs.  Look-ahead distance (NM) used by atan2(radialErr, L).
+    // 0 disables it and restores the legacy inbound+swept-angle law.
+    double lnavFlybyRfLookaheadNm = 1.0;
     double lnavMaxBankDeg = 25.0;
-    // Bank assumed when turning a fly-by corner.  The FF757's LNAV usually
-    // rolls to only ~15-18 deg at cruise speed, while lnavMaxBankDeg (25) is
-    // the structural/bank-limit value also used by RF arcs.  Using 25 for the
-    // fly-by radius started the turn ~1.7 NM early at 400 KT: the aircraft cut
-    // inside the new course and then overshot the following corner.  The value
-    // is scheduled towards lnavTurnBankHighDeg (18) as speed rises, because
-    // the AFDS bank limit decreases with airspeed (AUTO 15-25 deg by TAS).
-    double lnavTurnBankDeg = 17.0;
+    // Bank assumed when turning a fly-by corner, scheduled towards
+    // lnavTurnBankHighDeg as speed rises.  22 deg at every speed is the
+    // ToLiss steady bank measured on the TLS A346 (ZSHC HC604 -> HC307, 75 deg
+    // left turn at 265 KT GS, 2026-12-02): R ~2.1-2.2 NM, roll starting about
+    // 1.5 NM before the fix, 22-25 deg bank.  Keep it below lnavMaxBankDeg
+    // (25): the roll-in lag can only be recovered with bank margin, and at
+    // 25 the aircraft flies 0.1-0.2 NM outside the planned circle.
+    double lnavTurnBankDeg = 22.0;
     double lnavTurnBankLowKts = 180.0;
     double lnavTurnBankHighKts = 260.0;
-    // Bank assumed at/above the high-speed threshold.  The AFDS reduces its
-    // bank limit with airspeed; raise this only if the aircraft is observed
-    // holding a steeper bank in LNAV at cruise speed.
-    double lnavTurnBankHighDeg = 18.0;
+    double lnavTurnBankHighDeg = 22.0;
     // Hold the previous leg while the FMS has sequenced early (fly-by
     // sequencing happens up to a minute before the fix at high speed).  When
     // false, guidance follows the FMS-active leg immediately (old behaviour).
@@ -115,8 +159,53 @@ struct Config {
     bool lnavBankDirect = true;
     double lnavBankKTrack = 1.4;
     double lnavBankKXtk = 0.8;
+    // Master switch for cross-track in the CONTROL chain.  0 (default)
+    // removes xtk from the desired-course intercept, the L1 look-ahead
+    // correction and the bank command; the aircraft then tracks the leg
+    // course / RF arc radial correction only.  xtk is still reported in
+    // logs, datarefs and RNP/ANP monitoring, and GPS CDI is unaffected.
+    // Set 1 to restore the legacy course-capture behaviour for A/B testing.
+    double lnavXtkControlEnable = 0.0;
+    // Straight-leg course-line convergence using the GPS CDI deviation.
+    // Only active while lnavXtkControlEnable is 0 and the FMS course agrees
+    // with our leg (<10 deg); arcs and turn zones are excluded in guidance.
+    // 0 disables (pure heading hold).  Set 0 if the CDI ever causes a twitch.
+    double lnavCdiConvergeEnable = 1.0;
+    double lnavCdiConvergeMaxDeg = 6.0;
+    // Convergence law.  deg/NM > 0: correction angle = gain * cdiDeviation,
+    // independent of the distance to the fix (a fixed e-fold distance of
+    // 57.3/gain NM), so a long leg converges as promptly as a short one.
+    // 0 restores the 11:25 law atan2(lnavGain * correction / cdiDistance),
+    // which only reaches the line at the fix and left 0.2-0.5 NM parallel
+    // offsets for 30+ NM on enroute legs (live 2026-11-29 12:4x).
+    double lnavCdiConvergeGainDegPerNm = 10.0;
+    // Small, damped arc radial bank feedback.  guidance.cpp already applies
+    // radialCorrDeg to the target course, so this only adds a bounded
+    // correction (4 deg max by default) and backs off as the error closes.
+    // 1.2.49 used 8/8 undamped and hit the 25 deg limit, overshooting the
+    // arc.  Set gain to 0 for the plain 1.2.48 behaviour.
+    double lnavBankArcRadialGain = 4.0;
+    double lnavBankArcRadialDamp = 6.0;
+    double lnavBankArcRadialMaxDeg = 4.0;
     double lnavBankMaxDeg = 25.0;
-    double lnavBankRateDegPerSec = 6.0;
+    // Freeze the direct-bank target briefly when the guidance leg changes.
+    // The newly re-measured cross-track can otherwise flip the command sign
+    // for a frame and roll the aircraft the wrong way.  0 disables.
+    // A short hold smooths the leg-change / ff-drop transient.  The
+    // arcguard fall-back keeps the command in the planned turn direction
+    // while still on the arc; this covers the switch to the next leg.
+    double lnavBankLegHoldSec = 0.2;
+    // Optional post-arc cross-track gate.  Disabled: the leg-change
+    // opposite-bank command came from the 25 deg INTERCEPT angle on
+    // desiredCourse, not from the bank's xtk term, so suppressing xtk in
+    // ComputeBankTarget could not stop it.  The real cause was over-turn,
+    // fixed by the roll-out clamp in FlybyArcDesiredTrueDeg.  Kept (0 = off)
+    // so the experiment can be re-enabled from cfg without rebuilding.
+    double lnavBankPostArcXtkSuppressSec = 0.0;
+    // FD roll-target slew limit.  3 deg/s is the roll rate observed on the
+    // TLS A346 (0 -> 22 deg in ~8 s): the FD bar moves first and the
+    // aircraft follows it, instead of the target stepping to full bank.
+    double lnavBankRateDegPerSec = 3.0;
     // Small deadband/low-pass on the direct-bank command.  Track and
     // cross-track are instantaneous values, so turbulence otherwise feeds
     // straight into the bank target.

@@ -289,6 +289,8 @@ double g_lastBankDirectCmd = 0.0;
 bool g_bankFilterInit = false;
 double g_bankFilteredCmd = 0.0;
 bool g_bankDampInit = false;
+BankLegHold g_bankLegHold;
+PostArcXtkSuppress g_postArcXtkSuppress;
 double g_lastBankTrackMag = 0.0;
 bool g_bankCourseTrendInit = false;
 double g_lastBankDesiredCourseMag = 0.0;
@@ -1148,6 +1150,14 @@ bool WriteFdRoll(double correctionDeg, double dt) {
 // direct bank (RNAV1 experiment)
 
 double ComputeBankTarget(double dt) {
+    static bool s_arcRateInit = false;
+    static double s_lastArcRadialErr = 0.0;
+    if (!g_lnav.turnBankValid) {
+        s_arcRateInit = false;
+        s_lastArcRadialErr = 0.0;
+    }
+    g_postArcXtkSuppress.update(
+        g_lnav.flybyArcActive, dt, g_config.lnavBankPostArcXtkSuppressSec);
     const double trackMag =
         magneticFromTrue(g_state.trackTrueDeg, g_state.magVarDeg);
 
@@ -1182,7 +1192,46 @@ double ComputeBankTarget(double dt) {
     }
     g_bankFeedForwardUsed = useFeedForward;
 
-    if (useFeedForward) {
+    // FD-led path turn (lnav_turn_mode=1, ToLiss style).  On a planned
+    // fly-by arc the FD target is a continuous function of the aircraft's
+    // position on the path: the curvature feed-forward fades in over the
+    // first part of the arc and out over the roll-out window, and track
+    // error against the arc tangent drives the rest.  The FD bar therefore
+    // leads the aircraft and the aircraft follows it; the legacy feed-forward
+    // stepped to the full arc bank the moment the turn zone was entered.
+    const bool fdArc = g_config.lnavTurnMode > 0.0 &&
+                       g_lnav.flybyArcActive && g_lnav.turnBankValid;
+    double bank = 0.0;
+    if (fdArc) {
+        const double trackErr =
+            normalize180(g_lnav.desiredCourseMagDeg - trackMag);
+        if (g_lnav.turnRollOut) {
+            // Roll-out window: the reference is already the outbound course,
+            // so use the straight-leg capture law plus the fading
+            // feed-forward.  Both terms fall together and the hand-over to the
+            // outbound leg at the arc end is continuous.
+            bank = g_config.lnavBankKTrack * trackErr +
+                   g_lnav.turnFeedForwardWeight * g_lnav.turnBankDeg;
+        } else {
+            // Mid-arc (and the lead window before the tangent point, where
+            // the reference is the inbound course): tangent tracking.  No
+            // track-rate damping here: the turn rate is the point, not
+            // something to oppose.
+            bank = FdTurnArcBankDeg(
+                g_lnav.turnFeedForwardWeight, g_lnav.turnBankDeg,
+                g_lnav.desiredCourseMagDeg, trackMag,
+                g_config.lnavTurnFdKTrack, g_config.lnavBankMaxDeg);
+        }
+        // The FD bar leads the wings by a bounded margin, never by the whole
+        // track-error command.  The FF757 rolls at ~0.2 deg/s per degree of
+        // gap: an unbounded target (25 deg, the limit) left the bar 12-15 deg
+        // ahead of the roll for the whole roll-in.  With the limit the bar
+        // moves just ahead of the wings and the aircraft follows it.
+        if (g_config.lnavTurnFdMaxLeadDeg > 0.0) {
+            bank = FdTurnLeadLimitDeg(bank, RdF(g_refs.rollAngleDeg, bank),
+                                      g_config.lnavTurnFdMaxLeadDeg);
+        }
+    } else if (useFeedForward) {
         // On a planned fly-by/RF arc the arc itself owns the bank.  Using the
         // cross-track term here was rolling the wings back early: a 0.4 NM
         // offset at short look-ahead produced a 15-20 deg opposing command
@@ -1192,30 +1241,76 @@ double ComputeBankTarget(double dt) {
             normalize180(g_lnav.desiredCourseMagDeg - trackMag);
         const double corr = clampd(0.3 * g_config.lnavBankKTrack * trackErr,
                                    -4.0, 4.0);
+        // Close the loop on the planned arc.  The radial error grows whenever
+        // the aircraft falls outside the fly-by circle; without this term the
+        // bank stayed at the shallow feed-forward value until the arc was
+        // abandoned and the normal controller suddenly commanded full bank
+        // (live ZSHC SUPA8D, 2026-11-29: 17 deg in the arc, 24.6 deg after).
+        // Bounded, rate-damped radial feedback.  The rate term backs the
+        // correction off as the error closes so the command cannot wind up
+        // to the bank limit the way the 1.2.49 undamped gain-8 term did.
+        double arcRate = 0.0;
+        if (s_arcRateInit && dt > 1e-3) {
+            arcRate = clampd(
+                (g_lnav.turnRadialErrNm - s_lastArcRadialErr) / dt,
+                -2.0, 2.0);
+        }
+        s_lastArcRadialErr = g_lnav.turnRadialErrNm;
+        s_arcRateInit = true;
+        const double corrRadial = ArcRadialBankCorrectionDeg(
+            g_lnav.turnRadialErrNm, arcRate, g_lnav.turnBankDeg,
+            g_config.lnavBankArcRadialGain,
+            g_config.lnavBankArcRadialDamp,
+            g_config.lnavBankArcRadialMaxDeg);
         g_bankDampInit = false;
         g_lastBankTrackMag = trackMag;
-        return clampd(g_lnav.turnBankDeg + corr,
+        return clampd(g_lnav.turnBankDeg + corr + corrRadial,
                       -g_config.lnavBankMaxDeg, g_config.lnavBankMaxDeg);
     }
 
-    const double trackErr =
-        normalize180(g_lnav.desiredCourseMagDeg - trackMag);
-    double bank = ComputeBankCommandDeg(
-        g_lnav.desiredCourseMagDeg, trackMag, g_lnav.xtkNm,
-        g_lnav.distanceNm, g_config.lnavBankKTrack, g_config.lnavBankKXtk,
-        g_config.lnavBankMaxDeg);
+    // EXPERIMENTAL RF-style fly-by law: if the direction-consistency checks
+    // above dropped the feed-forward while the aircraft is still on a
+    // planned fly-by arc, do NOT fall through to the normal cross-track
+    // controller (see ArcFeedForwardFallbackDeg).  Gated on the experiment
+    // so lookahead=0 restores the exact 1.2.54 behaviour; RF ARC legs set
+    // flybyArcActive=false and are unaffected.
+    if (!fdArc && !useFeedForward && g_lnav.flybyArcActive &&
+        g_config.lnavFlybyRfLookaheadNm > 0.0) {
+        const double arcTrackErr =
+            normalize180(g_lnav.desiredCourseMagDeg - trackMag);
+        g_bankDampInit = false;
+        g_lastBankTrackMag = trackMag;
+        return ArcFeedForwardFallbackDeg(
+            g_lnav.turnBankDeg, arcTrackErr,
+            g_config.lnavBankKTrack, g_config.lnavBankMaxDeg);
+    }
 
-    // Do not chase sub-degree track jitter / centimetre cross-track noise in
-    // turbulence.  The deadband is small enough not to affect a real deviation.
-    if (std::abs(trackErr) < g_config.lnavBankDeadbandDeg &&
-        std::abs(g_lnav.xtkNm) < g_config.lnavBankDeadbandNm) {
-        bank = 0.0;
+    if (!fdArc) {
+        const double xtkForBank = ControlXtkNm(
+            g_postArcXtkSuppress.xtk(g_lnav.xtkNm, g_lnav.flybyArcActive),
+            g_config.lnavXtkControlEnable > 0.0);
+        const double trackErr =
+            normalize180(g_lnav.desiredCourseMagDeg - trackMag);
+        bank = ComputeBankCommandDeg(
+            g_lnav.desiredCourseMagDeg, trackMag, xtkForBank,
+            g_lnav.distanceNm, g_config.lnavBankKTrack, g_config.lnavBankKXtk,
+            g_config.lnavBankMaxDeg);
+
+        // Do not chase sub-degree track jitter / centimetre cross-track noise in
+        // turbulence.  The deadband is small enough not to affect a real deviation.
+        if (std::abs(trackErr) < g_config.lnavBankDeadbandDeg &&
+            std::abs(xtkForBank) < g_config.lnavBankDeadbandNm) {
+            bank = 0.0;
+        }
     }
 
     // Mild damping against a developing turn rate.  Without it a large capture
     // keeps full bank past the course and then reverses; this only trims a few
-    // degrees near the rollout, not the main turn command.
-    if (g_config.lnavBankTrackRateDamp > 0.01 && dt > 0.001) {
+    // degrees near the rollout, not the main turn command.  Applied on
+    // straight legs and in the FD-led roll-out window (reference = outbound
+    // course); mid-arc the turn rate is intentional.
+    if ((!fdArc || g_lnav.turnRollOut) &&
+        g_config.lnavBankTrackRateDamp > 0.01 && dt > 0.001) {
         if (!g_bankDampInit) {
             g_bankDampInit = true;
             g_lastBankTrackMag = trackMag;
@@ -1250,7 +1345,13 @@ bool WriteBankDirect(double bankDeg, double dt) {
     const double target =
         clampd(bankDeg, -g_config.lnavBankMaxDeg, g_config.lnavBankMaxDeg);
     if (!g_bankDirectInit) {
-        g_bankDirectLastOut = target;
+        // Re-engaging (LNAV authority regained after a rescan, AP back on)
+        // must not snap the bar onto a large target: start it where the
+        // wings are and let the slew limit move it.  Live 2026-12-02: the
+        // first write after a re-init jumped straight to -25 deg.
+        const double roll = RdF(g_refs.rollAngleDeg, target);
+        g_bankDirectLastOut = std::isfinite(roll) ? clampd(
+            roll, -g_config.lnavBankMaxDeg, g_config.lnavBankMaxDeg) : target;
         g_bankDirectInit = true;
     }
     const double maxRate =
@@ -1497,8 +1598,20 @@ void LogRouteSnapshot(const RouteSnapshot& r) {
     const size_t maxLegs = std::min<size_t>(r.legs.size(), 64);
     for (size_t i = 0; i < maxLegs; ++i) {
         const RouteLeg& l = r.legs[i];
-        Logf("leg[%zu] type=%d first=%d last=%d complex=%d", i, l.type,
-             l.firstWpt, l.lastWpt, l.complex ? 1 : 0);
+        // RF diagnostics: without these fields the route dump cannot show
+        // whether the CIFP arc geometry survived the merge, which made a
+        // "RF leg not recognised" report impossible to settle from a log.
+        if (l.rfArc) {
+            Logf("leg[%zu] type=%d first=%d last=%d complex=%d rf=1 R=%.2f turn=%+d "
+                 "sweep=%.1f entry=%s(%d) centre=%.5f/%.5f",
+                 i, l.type, l.firstWpt, l.lastWpt, l.complex ? 1 : 0,
+                 l.rfRadiusNm, l.rfTurn, l.rfTotalSweptDeg,
+                 l.rfEntryId.empty() ? "-" : l.rfEntryId.c_str(), l.rfEntryWpt,
+                 l.rfCenterLat, l.rfCenterLon);
+        } else {
+            Logf("leg[%zu] type=%d first=%d last=%d complex=%d rf=0", i, l.type,
+                 l.firstWpt, l.lastWpt, l.complex ? 1 : 0);
+        }
     }
     const size_t maxWpts = std::min<size_t>(r.wpts.size(), 64);
     for (size_t i = 0; i < maxWpts; ++i) {
@@ -2300,7 +2413,12 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
             bool bankDirectActive = false;
             if (g_config.lnavBankDirect && !g_state.onGround &&
                 g_refs.fdRollLegacyWritable) {
-                const double bankCmd = ComputeBankTarget(dt);
+                const double rawBank = ComputeBankTarget(dt);
+                const double bankCmd = g_bankLegHold.apply(
+                    rawBank, dt, g_lnav.activeLeg,
+                    g_lnav.baseCourseMagDeg,
+                    g_config.lnavBankLegHoldSec,
+                    g_bankFeedForwardUsed);
                 if (WriteBankDirect(bankCmd, dt)) {
                     bankDirectActive = true;
                     rollWritten = true;
@@ -2354,7 +2472,9 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                     // lnav_l1_max_deg (8 deg default) so a post-turn overshoot
                     // gets a firm capture while the small-offset case stays
                     // gentle.  RF arcs already use the radial correction.
-                    if (!rfArcNow && Finite(g_lnav.xtkNm) &&
+                    const bool xtkControl =
+                        g_config.lnavXtkControlEnable > 0.0;
+                    if (xtkControl && !rfArcNow && Finite(g_lnav.xtkNm) &&
                         g_lnav.distanceNm > 0.5 && g_config.lnavL1Factor > 0.0) {
                         const double turnR =
                             turnRadiusNm(g_state.gsKts, g_config.lnavMaxBankDeg);
@@ -2459,14 +2579,20 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
         // target with the FF757's GPS CDI and with the previous nav_steer read
         // so a slow straight-leg drift can be traced to geometry, the steering
         // command, or another controller overwriting nav_steer.
-        if (g_lnav.active && XPLMGetElapsedTime() - g_lastLnavServoLog > 5.0) {
+        // Every 5 s on a straight leg, every 1 s while a fly-by turn is in
+        // progress so the FD bar / bank relationship can be read off the log.
+        const bool inTurn = g_lnav.turnZone == 1 ||
+                            (g_lnav.turnProgress > 0.0 && g_lnav.turnProgress < 1.0);
+        if (g_lnav.active &&
+            XPLMGetElapsedTime() - g_lastLnavServoLog > (inTurn ? 1.0 : 5.0)) {
             g_lastLnavServoLog = XPLMGetElapsedTime();
             const double trackMag =
                 magneticFromTrue(g_state.trackTrueDeg, g_state.magVarDeg);
             Logf("LNAV servo: src=%s track=%.1f base=%.1f course=%.1f "
                  "xtk=%+.2f dist=%.1f corr=%+.2f cmd=%.1f prev=%.1f "
                  "damp=%+.2f l1=%+.2f ovr=%d fmsDot=%+.3f turn=%.0f "
-                 "bank=%+.1f bankCmd=%+.1f tb=%d/%.1f ff=%d tz=%d rem=%.1f tan=%.1f arc=%.1f "
+                 "bank=%+.1f bankCmd=%+.1f fd=%+.1f tb=%d/%.1f ff=%d tz=%d rem=%.1f tan=%.1f arc=%.1f rerr=%+.2f cdi=%+.2f "
+                 "w=%.2f tot=%.1f ro=%d "
                  "active=%d next=%d",
                  g_lnav.source.c_str(), trackMag, g_lnav.baseCourseMagDeg,
                  g_lnav.desiredCourseMagDeg, g_lnav.xtkNm, g_lnav.distanceNm,
@@ -2475,10 +2601,15 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  g_state.lnavOverride ? 1 : 0,
                  RdF(g_refs.gpsHdefDot, NAN), g_lnav.turnProgress,
                  RdF(g_refs.rollAngleDeg, NAN), g_lastBankDirectCmd,
+                 g_bankDirectLastOut,
                  g_lnav.turnBankValid ? 1 : 0, g_lnav.turnBankDeg,
                  g_bankFeedForwardUsed ? 1 : 0,
                  g_lnav.turnZone, g_lnav.turnRemainNm, g_lnav.turnTangentNm,
-                 g_lnav.turnArcDeg, g_lnav.activeWpt, g_lnav.nextLeg);
+                 g_lnav.turnArcDeg, g_lnav.turnRadialErrNm,
+                 g_lnav.cdiCorrectionNm,
+                 g_lnav.turnFeedForwardWeight, g_lnav.turnArcTotalDeg,
+                 g_lnav.turnRollOut ? 1 : 0,
+                 g_lnav.activeWpt, g_lnav.nextLeg);
         }
 
         bool pitchWritten = false;

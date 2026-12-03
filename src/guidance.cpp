@@ -422,6 +422,11 @@ void Guidance::reset() {
     cornerCarryDeg_ = 0.0;
     cornerCarryFrames_ = 0;
     latchedLeg_ = -1;
+    turnHoldValid_ = false;
+    turnHoldLeg_ = -1;
+    turnHoldOutboundMag_ = 0.0;
+    turnHoldRadiusNm_ = 0.0;
+    synthCourse_.reset();
     vnavPathHeld_ = false;
     vnavPathErrorFt_ = 0.0;
     vnavTargetIndex_ = -1;
@@ -522,7 +527,10 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
 
     bool useRoute = !cfg.lnavForceCdi && route.valid && route.sourceRoute &&
                     route.activeWpt >= 0 && route.activeLeg >= 0;
-    if (!useRoute) latchedLeg_ = -1;
+    if (!useRoute) {
+        latchedLeg_ = -1;
+        turnHoldValid_ = false;
+    }
     bool complexLeg = false;
     double routeXtkRight = 0.0;
     double routeDist = 0.0;
@@ -559,6 +567,17 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
             const RouteWaypoint* start = route.waypoint(startIdx);
             if (!end || !end->posValid || !start || !start->posValid) return false;
             if (startIdx == l->lastWpt) return false;
+            // A leg that starts on an FF757 pseudo-fix ((500), D323P ...) has
+            // no start the geometry can trust: the ROUTE branch flies it as a
+            // single-point leg and rebuilds the inbound from the CDI course.
+            // Its geometry must not latch either.  Live ZSHC SUPA8D
+            // 2026-12-02 21:2x: a rescan during the HC604 turn re-projected
+            // (500) 17 NM BEYOND HC604, so leg (500) -> HC604 pointed
+            // backwards; the aircraft's projection on it was "short of the
+            // end" forever, and once the reader advanced to HC307 the latch
+            // kept steering the finished HC604 corner with the course frozen
+            // at its roll-out value - no turn at HC307 at all.
+            if (placeholderIdent(start->id)) return false;
             const double legLen = distanceNm(start->lat, start->lon,
                                              end->lat, end->lon);
             const double along = alongTrackNm(state.lat, state.lon,
@@ -592,13 +611,19 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
         int guideNext = route.nextLeg;
         bool latched = false;
 
-        if (!cfg.lnavTurnLatch) latchedLeg_ = -1;
+        if (!cfg.lnavTurnLatch) {
+            latchedLeg_ = -1;
+            turnHoldValid_ = false;
+        }
 
         // RF legs do not use the sticky turn latch at all.  This is RF-only:
         // an ordinary LNAV leg keeps exactly the same latch behavior as before.
         const RouteLeg* activeLegPtr = route.leg(route.activeLeg);
         const bool activeIsRf = activeLegPtr && activeLegPtr->rfArc;
-        if (activeIsRf) latchedLeg_ = -1;
+        if (activeIsRf) {
+            latchedLeg_ = -1;
+            turnHoldValid_ = false;
+        }
 
         // Sticky latch first: keep the corner that is already being flown.
         if (cfg.lnavTurnLatch && !activeIsRf && latchedLeg_ >= 0 &&
@@ -612,22 +637,49 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     break;
                 }
             }
-            if (rfBetween) latchedLeg_ = -1;
+            if (rfBetween) {
+                latchedLeg_ = -1;
+                turnHoldValid_ = false;
+            }
         }
 
         if (cfg.lnavTurnLatch && !activeIsRf && latchedLeg_ >= 0 &&
             route.activeLeg - latchedLeg_ <= 3) {
             double toFix = 0.0;
-            if (legStillAhead(latchedLeg_, &toFix)) {
+            const bool ahead = legStillAhead(latchedLeg_, &toFix);
+            // The FMS sequences at its turn-anticipation point, which on a
+            // fly-by corner is ON the arc - along-track is past the fix while
+            // 15-20 deg of turn remain.  Releasing here dropped the corner's
+            // feed-forward and handed the rest of the turn to the straight-leg
+            // law, which kept a few degrees of bank past the outbound course.
+            // Keep the corner until the wings are on the outbound course.
+            bool turnHold = false;
+            if (!ahead && turnHoldValid_ && turnHoldLeg_ == latchedLeg_) {
+                const RouteLeg* holdLeg = route.leg(latchedLeg_);
+                const RouteWaypoint* holdEnd =
+                    holdLeg ? route.waypoint(holdLeg->lastWpt) : nullptr;
+                if (holdEnd && holdEnd->posValid) {
+                    turnHold = TurnHoldStillNeeded(
+                        turnHoldOutboundMag_, currentTrackMag,
+                        distanceNm(state.lat, state.lon, holdEnd->lat,
+                                   holdEnd->lon),
+                        kTurnHoldReleaseDeg,
+                        std::max(kTurnHoldMaxDistNm,
+                                 kTurnHoldMaxRadiusFactor * turnHoldRadiusNm_));
+                }
+            }
+            if (ahead || turnHold) {
                 guideLeg = latchedLeg_;
                 guideNext = (latchedLeg_ + 1 < route.legCount) ? latchedLeg_ + 1 : -1;
                 latched = true;
             } else {
                 latchedLeg_ = -1;
+                turnHoldValid_ = false;
             }
         } else if (latchedLeg_ >= 0 && route.activeLeg - latchedLeg_ > 3) {
             // A pilot direct-to jumped the route; drop the stale latch.
             latchedLeg_ = -1;
+            turnHoldValid_ = false;
         }
 
         // Normal latch when the FMS has just sequenced early.  Never latch
@@ -663,9 +715,22 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
         // Take over only once the aircraft is actually on the circle, at or
         // past the entry radial, and only when the arc's entry tangent agrees
         // with the FMS course.
+        // An arc this plugin has already flown to its end must never be
+        // captured again.  A route re-sequencing glitch that pulled the active
+        // leg back onto a finished arc used to make the aircraft turn around
+        // and fly the whole circle a second time (ZULS DEP28L DUM28,
+        // LS610->LS614, 2026-11-28).  Only the arc that is currently being
+        // tracked can be "flown"; a leg change re-anchors the progress.
+        auto rfArcFlown = [&](const RouteLeg* l) {
+            return l && l->rfArc && l->rfTotalSweptDeg > 5.0 &&
+                   rfLegIdx_ == guideLeg &&
+                   rfProgressDeg_ >= l->rfTotalSweptDeg - 1.0;
+        };
+
         auto rfEngaged = [&](const RouteLeg* l) {
             if (!l->rfArc || !cfg.lnavRfEnabled || l->rfTurn == 0) return false;
             if (l->rfRadiusNm < 0.3 || l->rfTotalSweptDeg < 5.0) return false;
+            if (rfArcFlown(l)) return false;
             const RouteWaypoint* exitW = route.waypoint(l->lastWpt);
             if (!exitW || !exitW->posValid) return false;
             const double dir = static_cast<double>(l->rfTurn);
@@ -697,7 +762,7 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
         int rfLeadStartIdx = -1;
         bool rfLeadIn = false;
         if (leg && leg->rfArc && cfg.lnavRfEnabled && !rfNow && leg->rfTurn != 0 &&
-            leg->rfEntryValid) {
+            leg->rfEntryValid && !rfArcFlown(leg)) {
             // The CDU LEGS cache starts at the active waypoint, so an RF leg
             // may be active with its entry fix absent from the route: the entry
             // coordinates come from the CIFP row in that case.
@@ -926,11 +991,18 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     // line from the FF757 desired track through the active
                     // waypoint, then compute cross-track from the route
                     // geometry instead of falling back to CDI dots.
-                    const double courseTrue =
+                    //
+                    // Filtered by SyntheticInboundCourse: the FMS steps its
+                    // course to the next leg at its turn-initiation point and
+                    // must not rotate this line under a fly-by arc that has
+                    // already started at the fix.
+                    const double cdiCourseTrue =
                         trueFromMagnetic(cdi.courseMagDeg, state.magVarDeg);
+                    const double courseTrueFromCdi =
+                        synthCourse_.update(guideLeg, cdiCourseTrue);
                     const double behind = std::max(dist + 10.0, 20.0);
                     destinationPoint(end->lat, end->lon,
-                                     normalize360(courseTrue + 180.0), behind,
+                                     normalize360(courseTrueFromCdi + 180.0), behind,
                                      startLat, startLon);
                     syntheticInbound = true;
                 }
@@ -950,9 +1022,23 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                 // trust the CDI cross-track directly so both references agree;
                 // the route geometry still supplies course and turn
                 // anticipation.
+                //
+                // Only while the CDI is still on THIS leg.  The FMS sequences
+                // at its turn-initiation point; from then on the CDI deviation
+                // is measured from the NEXT leg's line.  Taken raw it read
+                // -2.15 NM with the aircraft on its inbound 1.7 NM before HC604
+                // (live ZSHC SUPA8D 2026-12-02 21:2x): the planned circle
+                // jumped 2 NM, the desired course slewed 2 deg/s to the
+                // roll-out clamp at 25 deg bank and ANP read 3.24.  The
+                // synthetic course is frozen through the corner, so a CDI
+                // course that no longer matches it means the CDI has moved on.
                 if (syntheticInbound && cdi.valid && cdi.xtkValid) {
-                    xtk = -(cdi.signIsCorrection ? cdi.xtkNm
-                                                 : cdiSign_ * cdi.xtkNm);
+                    const double cdiCourseTrue =
+                        trueFromMagnetic(cdi.courseMagDeg, state.magVarDeg);
+                    if (std::abs(normalize180(cdiCourseTrue - courseTrue)) <= 10.0) {
+                        xtk = -(cdi.signIsCorrection ? cdi.xtkNm
+                                                     : cdiSign_ * cdi.xtkNm);
+                    }
                 }
 
                 // Corner window: a turn at the active fix makes the FMS CDI
@@ -1084,9 +1170,19 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
 
                     // --- RNP / ANP monitoring (Boeing 777 FMC logic) ---
                     // Shared with the RF arc branch: phase RNP selection, ANP
-                    // low-pass and the hysteresis NAV UNABLE RNP alert.
-                    updateRnp(cfg, std::abs(xtk),
-                              DistanceToDestination(route, endIdx, dist), out);
+                    // low-pass and the hysteresis NAV UNABLE RNP alert.  The
+                    // monitor is fed AFTER the turn-anticipation block so the
+                    // lateral error is measured against the path being flown
+                    // (inbound line -> planned arc -> outbound line), not
+                    // against the inbound extension while the aircraft is
+                    // legitimately turning off it.  Live ZSHC SUPA8D
+                    // 2026-11-29: a 90 deg fly-by at R 4.46 NM reads |xtk| 2.1
+                    // -> 2.8 NM against the inbound extension with the
+                    // aircraft exactly on its planned circle, which raised
+                    // three false NAV UNABLE RNP alerts.
+                    double anpAbsErrNm = std::abs(xtk);
+                    double anpOutboundXtkNm = 0.0;
+                    bool anpOnOutbound = false;
 
                     const RouteLeg* next = route.leg(guideNext);
                     double nextCourseTrue = courseTrue;
@@ -1119,6 +1215,8 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     // homing angle decays as the offset closes, so the capture
                     // never snaps and never commands a long-range S-turn.
                     auto legIntercept = [&](double legXtk, double legDist) {
+                        legXtk = ControlXtkNm(
+                            legXtk, cfg.lnavXtkControlEnable > 0.0);
                         const double ax = std::abs(legXtk);
                         // Direct-to-fix geometry: when the offset is small the
                         // course that reaches the fix differs from the leg
@@ -1251,37 +1349,161 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                                 legLength - alongTrackNm(state.lat, state.lon,
                                                          startLat, startLon,
                                                          end->lat, end->lon);
-                            const bool onArcZone =
-                                pastFix || remainAlong <= tangent + 0.1;
+                            // FD-led turn: the zone opens before the tangent
+                            // point so the bank is established when the
+                            // aircraft reaches the circle.
+                            const double leadNm = cfg.lnavTurnMode > 0.0
+                                ? state.gsKts * kMpsPerKt *
+                                      cfg.lnavTurnFdRollInLeadSec / kMetersPerNm
+                                : 0.0;
+                            const bool onArcZone = pastFix ||
+                                remainAlong <= tangent + leadNm + 0.1;
                             out.turnRemainNm = remainAlong;
                             out.turnTangentNm = tangent;
                             out.turnZone = onArcZone ? 1 : 0;
 
                             if (onArcZone) {
+                                // A synthetic inbound is frozen for the rest
+                                // of this leg once the corner has begun: the
+                                // FMS sequencing step arrives right here.
+                                if (syntheticInbound) synthCourse_.freeze();
+                                const double signedArcRaw = normalize180(
+                                    sign * (radialNow - radialStart));
                                 const double arcAngle = clampd(
-                                    normalize180(sign * (radialNow - radialStart)),
-                                    0.0, absDelta);
+                                    signedArcRaw, 0.0, absDelta);
                                 out.turnArcDeg = arcAngle;
+                                // ANP reference: once the arc has started the
+                                // planned circle is the path, exactly as on an
+                                // RF arc (+ = outside, so abs() is the error).
+                                if (arcAngle > 0.0) {
+                                    anpAbsErrNm = std::abs(radialErr);
+                                }
+                                const double v = state.gsKts * kMpsPerKt;
+                                // Shallow corners do not get the full planned
+                                // bank: a 3 deg course change banked 19 deg in
+                                // the live 2026-12-03 flight and swung 7 deg
+                                // past the outbound course (see
+                                // FdTurnArcBankScale in guidance.h).
+                                const double arcBankDeg = sign * rad2deg(std::atan2(
+                                    v * v, 9.80665 * radius * kMetersPerNm)) *
+                                    FdTurnArcBankScale(absDelta);
 
-                                // Roll-out lead: freeze the target on the
-                                // outbound course a few degrees before the arc
-                                // ends.  The autopilot needs time to level the
-                                // wings; without the lead its own capture lag
-                                // carried the turn past the new course.
-                                const double rolloutLead =
-                                    std::min(cfg.lnavRolloutLeadDeg,
-                                             absDelta * 0.25);
-                                turnProgress = clampd(
-                                    arcAngle /
-                                        std::max(1e-6, absDelta - rolloutLead),
-                                    0.0, 1.0);
-                                if (arcAngle > 0.0 &&
-                                    arcAngle < absDelta - rolloutLead) {
-                                    const double v = state.gsKts * kMpsPerKt;
-                                    out.turnBankDeg = sign * rad2deg(std::atan2(
-                                        v * v,
-                                        9.80665 * radius * kMetersPerNm));
-                                    out.turnBankValid = true;
+                                if (cfg.lnavTurnMode > 0.0) {
+                                    // FD-led path turn: the reference is the
+                                    // arc tangent for the whole arc except a
+                                    // roll-out window at the end, where it is
+                                    // the outbound course.  The curvature
+                                    // feed-forward fades in/out (weight in
+                                    // turnFeedForwardWeight) instead of
+                                    // stepping in at zone entry.  The arc
+                                    // angle is signed: negative in the lead
+                                    // window before the tangent point, where
+                                    // the reference is still the inbound
+                                    // course and only the feed-forward grows.
+                                    const double omega = ArcTurnRateDegPerSec(
+                                        state.gsKts, radius);
+                                    const double leadDeg = FdTurnRollInLeadDeg(
+                                        omega, cfg.lnavTurnFdRollInLeadSec);
+                                    const double signedArc = clampd(
+                                        signedArcRaw, -leadDeg - 10.0, absDelta);
+                                    const double rollOutDeg = FdTurnRollOutDeg(
+                                        omega, arcBankDeg,
+                                        FdTurnEffectiveRollRateDegPerSec(
+                                            cfg.lnavBankRateDegPerSec,
+                                            cfg.lnavTurnFdMaxLeadDeg),
+                                        cfg.lnavTurnFdRollOutMarginDeg,
+                                        absDelta);
+                                    const double rollInDeg = FdTurnRollInDeg(
+                                        omega, cfg.lnavTurnFdRollInSec, absDelta);
+                                    // The bank lags the FD bar, so the
+                                    // feed-forward is gone before the arc ends.
+                                    const double fadeEndDeg = absDelta -
+                                        FdTurnRollOutTailDeg(
+                                            omega, cfg.lnavTurnFdRollOutTailSec,
+                                            absDelta);
+                                    const double rollOutStart =
+                                        std::max(fadeEndDeg - rollOutDeg, 0.0);
+                                    out.turnArcTotalDeg = absDelta;
+                                    out.turnRadiusNm = radius;
+                                    out.turnFeedForwardWeight =
+                                        FdTurnFeedForwardWeight(
+                                            signedArc, fadeEndDeg, rollInDeg,
+                                            rollOutDeg, leadDeg);
+                                    turnProgress = clampd(arcAngle / absDelta, 0.0, 1.0);
+                                    if (arcAngle < absDelta) {
+                                        out.turnBankDeg = arcBankDeg;
+                                        out.turnBankValid = true;
+                                        out.turnRadialErrNm = radialErr;
+                                        out.flybyArcActive = true;
+                                        if (signedArc <= 0.0) {
+                                            // Lead window: inbound course
+                                            // (with its small intercept), so
+                                            // the hand-over from the straight
+                                            // leg is seamless.
+                                            desiredTrue = courseTrue;
+                                        } else if (arcAngle >= rollOutStart) {
+                                            out.turnRollOut = true;
+                                            desiredTrue = nextCourseTrue;
+                                        } else {
+                                            desiredTrue = FlybyArcDesiredTrueDeg(
+                                                radialNow, radialErr, sign,
+                                                cfg.lnavTurnFdRadialLookaheadNm,
+                                                nextCourseTrue);
+                                        }
+                                        if (signedArc > 0.0) interceptDeg = 0.0;
+                                    }
+                                } else {
+                                    // Legacy roll-out lead: freeze the target
+                                    // on the outbound course a few degrees
+                                    // before the arc ends.  The autopilot needs
+                                    // time to level the wings; without the lead
+                                    // its own capture lag carried the turn past
+                                    // the new course.
+                                    const double rolloutLead =
+                                        std::min(cfg.lnavRolloutLeadDeg,
+                                                 absDelta * 0.25);
+                                    turnProgress = clampd(
+                                        arcAngle /
+                                            std::max(1e-6, absDelta - rolloutLead),
+                                        0.0, 1.0);
+                                    if (arcAngle > 0.0 &&
+                                        arcAngle < absDelta - rolloutLead) {
+                                        out.turnBankDeg = arcBankDeg;
+                                        out.turnBankValid = true;
+                                        out.turnRadialErrNm = radialErr;
+                                        out.flybyArcActive = true;
+                                    }
+
+                                    if (arcAngle > 0.0 &&
+                                        arcAngle < absDelta - rolloutLead) {
+                                        // On the arc the path itself is the
+                                        // reference: steer the tangent course
+                                        // plus the radial correction, and add
+                                        // no cross-track intercept, which used
+                                        // to double the turn command.
+                                        if (cfg.lnavFlybyRfLookaheadNm > 0.0) {
+                                            // EXPERIMENTAL: borrow the RF ARC
+                                            // closed-loop tangent law.  Set
+                                            // lnav_flyby_rf_lookahead_nm=0 to
+                                            // restore the legacy time-table.
+                                            desiredTrue = FlybyArcDesiredTrueDeg(
+                                                radialNow, radialErr, sign,
+                                                cfg.lnavFlybyRfLookaheadNm,
+                                                nextCourseTrue);
+                                        } else {
+                                            desiredTrue = courseTrue +
+                                                sign * (arcAngle + radialCorrDeg);
+                                        }
+                                        interceptDeg = 0.0;
+                                    } else if (arcAngle >= absDelta - rolloutLead &&
+                                               arcAngle < absDelta) {
+                                        // Frozen on the outbound course while
+                                        // the AP levels the wings; no intercept.
+                                        desiredTrue = nextCourseTrue;
+                                        interceptDeg = 0.0;
+                                    } else if (arcAngle <= 0.0) {
+                                        turnProgress = 0.0;
+                                    }
                                 }
 
                                 if (arcAngle >= absDelta) {
@@ -1296,22 +1518,9 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                                         state.lat, state.lon,
                                         nextEnd->lat, nextEnd->lon);
                                     interceptDeg = legIntercept(xtkNext, distNext);
-                                } else if (arcAngle >= absDelta - rolloutLead) {
-                                    // Frozen on the outbound course while the
-                                    // AP levels the wings; no intercept yet.
-                                    desiredTrue = nextCourseTrue;
-                                    interceptDeg = 0.0;
-                                } else if (arcAngle > 0.0) {
-                                    // On the arc the path itself is the
-                                    // reference: steer the tangent course plus
-                                    // the radial correction, and add no
-                                    // cross-track intercept, which used to
-                                    // double the turn command.
-                                    desiredTrue = courseTrue +
-                                                  sign * (arcAngle + radialCorrDeg);
-                                    interceptDeg = 0.0;
-                                } else {
-                                    turnProgress = 0.0;
+                                    // Past the arc the outbound leg is the path.
+                                    anpOutboundXtkNm = xtkNext;
+                                    anpOnOutbound = true;
                                 }
                             } else {
                                 turnProgress = 0.0;
@@ -1319,9 +1528,32 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                         }
                     }
 
+                    if (anpOnOutbound) anpAbsErrNm = std::abs(anpOutboundXtkNm);
+                    updateRnp(cfg, anpAbsErrNm,
+                              DistanceToDestination(route, endIdx, dist), out);
+
                     // Positive xtk means the aircraft is right of course, so the
                     // intercept correction is to the left.
                     desiredTrue -= interceptDeg;
+
+                    // With route xtk removed from control, let the FMS GPS CDI
+                    // gently pull the aircraft back onto the course line on
+                    // STRAIGHT legs only.  Arcs keep their own radial law.
+                    if (cfg.lnavXtkControlEnable <= 0.0 &&
+                        cfg.lnavCdiConvergeEnable > 0.0 &&
+                        !out.flybyArcActive && turnProgress <= 0.0 &&
+                        cdi.valid && cdi.xtkValid) {
+                        const double cdiCorrection =
+                            cdi.signIsCorrection ? cdi.xtkNm
+                                                 : cdiSign_ * cdi.xtkNm;
+                        const double cdiConverge = GpsCdiConvergeDeg(
+                            cdiCorrection, cdi.distanceNm, cfg.lnavGain,
+                            cfg.lnavCdiConvergeMaxDeg,
+                            normalize180(courseMag - cdi.courseMagDeg), true,
+                            cfg.lnavCdiConvergeGainDegPerNm);
+                        if (cdiConverge != 0.0) out.cdiCorrectionNm = cdiCorrection;
+                        desiredTrue = normalize360(desiredTrue + cdiConverge);
+                    }
 
                     double desiredMag = magneticFromTrue(desiredTrue, state.magVarDeg);
                     desiredMag = clampCourseError(desiredMag, currentTrackMag, maxError);
@@ -1342,6 +1574,21 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                                -cfg.lnavMaxRollCorrectionDeg,
                                cfg.lnavMaxRollCorrectionDeg);
                     out.turnProgress = turnProgress;
+
+                    // Remember the corner being flown so that a sequence
+                    // arriving before the arc is finished cannot drop it (see
+                    // TurnHoldStillNeeded in guidance.h).  The latch is armed
+                    // here, while the arc owns the aircraft, because the FMS
+                    // may already have sequenced before the corner was ever
+                    // latched.  Cleared as soon as the arc completes, so a
+                    // corner is never held twice.
+                    turnHoldValid_ = out.flybyArcActive &&
+                                     turnProgress < 0.98 && haveNext;
+                    turnHoldLeg_ = guideLeg;
+                    turnHoldOutboundMag_ =
+                        magneticFromTrue(nextCourseTrue, state.magVarDeg);
+                    turnHoldRadiusNm_ = out.turnRadiusNm;
+                    if (turnHoldValid_) latchedLeg_ = guideLeg;
                     out.source = syntheticInbound ? "ROUTE/SYNTH" : "ROUTE";
                     if (out.note.empty()) {
                         out.note = syntheticInbound

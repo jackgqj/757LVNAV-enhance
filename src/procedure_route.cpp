@@ -19,7 +19,24 @@ std::string Upper(const std::string& value) {
 }
 
 bool IsRunwayIdent(const std::string& ident) {
-    return ident.size() >= 2 && ident[0] == 'R' && ident[1] == 'W';
+    if (ident.size() >= 3 && ident[0] == 'R' && ident[1] == 'W' &&
+        std::isdigit(static_cast<unsigned char>(ident[2])) != 0) {
+        return true;
+    }
+    // Some FF757 route caches name the runway reference itself as "28R" / "10L"
+    // / "07": two digits plus an optional side letter and nothing else.
+    size_t i = 0;
+    while (i < ident.size() && i < 2 &&
+           std::isdigit(static_cast<unsigned char>(ident[i])) != 0) {
+        ++i;
+    }
+    if (i < 2) return false;
+    if (i < ident.size()) {
+        const char c = static_cast<char>(std::toupper(static_cast<unsigned char>(ident[i])));
+        if (c != 'L' && c != 'R' && c != 'C') return false;
+        ++i;
+    }
+    return i == ident.size();
 }
 
 std::vector<std::string> ProcedureIdents(const Procedure& procedure) {
@@ -290,8 +307,29 @@ bool ProcedureRouteBuilder::merge(const RouteSnapshot& fms,
     out.procedureId = procedure.procedureId;
 
     const int prefixCount = procJoin - procFirst + 1;
-    out.wpts.reserve(static_cast<size_t>(prefixCount) +
+
+    // Lead-in: FMS fixes between the start of the route and the join that the
+    // selected CIFP record does not contain.  Live ZULS 28R, 2026-11-28: the
+    // detector picked the enroute transition only ("DEP28L DUM27", first fix
+    // LS610) while the aircraft still had to fly the runway transition
+    // (LS600 -> LS602 -> LS606 -> LS608).  Starting the merged route at the
+    // first *common* fix threw those legs away, so the active leg became
+    // LS610 -> LS420 about 5 NM ahead of an aircraft still turning at LS602 and
+    // LNAV flew a circle trying to intercept it.  Keep them: RF geometry is
+    // re-attached afterwards by AnnotateRfArcs, which matches the CIFP arc
+    // table by fix pair rather than by the selected transition.
+    std::vector<int> lead;   // indices into fms.wpts
+    for (int i = 0; i < fmsFirst; ++i) {
+        const std::string& lid = fms.wpts[static_cast<size_t>(i)].id;
+        if (lid.empty() || IsRunwayIdent(Upper(lid))) continue;
+        lead.push_back(i);
+    }
+    const int leadCount = static_cast<int>(lead.size());
+
+    out.wpts.reserve(static_cast<size_t>(leadCount) +
+                     static_cast<size_t>(prefixCount) +
                      fms.wpts.size() - static_cast<size_t>(fmsJoin + 1));
+    for (int idx : lead) out.wpts.push_back(fms.wpts[static_cast<size_t>(idx)]);
     for (int i = procFirst; i <= procJoin; ++i) {
         out.wpts.push_back(procedure.wpts[static_cast<size_t>(i)]);
     }
@@ -306,8 +344,19 @@ bool ProcedureRouteBuilder::merge(const RouteSnapshot& fms,
         RouteLeg leg;
         leg.firstWpt = i - 1;
         leg.lastWpt = i;
-        if (i < prefixCount) {
-            const int procLegIdx = procFirst + i;
+        if (i < leadCount) {
+            // Inside the FMS lead-in: reuse the FMS leg that ends on this fix.
+            const int fmsLegIdx = lead[static_cast<size_t>(i)];
+            if (fmsLegIdx >= 0 && fmsLegIdx < static_cast<int>(fms.legs.size())) {
+                CopyLegMetadata(leg, fms.legs[static_cast<size_t>(fmsLegIdx)]);
+            }
+        } else if (leadCount > 0 && i == leadCount) {
+            // Lead-in -> first procedure fix: the FMS leg across the join.
+            if (fmsFirst >= 0 && fmsFirst < static_cast<int>(fms.legs.size())) {
+                CopyLegMetadata(leg, fms.legs[static_cast<size_t>(fmsFirst)]);
+            }
+        } else if (i < leadCount + prefixCount) {
+            const int procLegIdx = procFirst + (i - leadCount);
             if (procLegIdx < static_cast<int>(procedure.legs.size())) {
                 leg = procedure.legs[static_cast<size_t>(procLegIdx)];
                 leg.firstWpt = i - 1;
@@ -315,7 +364,7 @@ bool ProcedureRouteBuilder::merge(const RouteSnapshot& fms,
                 if (leg.rfArc) leg.rfEntryWpt = i - 1;
             }
         } else {
-            const int fmsLegIdx = fmsJoin + (i - (prefixCount - 1));
+            const int fmsLegIdx = fmsJoin + (i - (leadCount + prefixCount - 1));
             if (fmsLegIdx >= 0 && fmsLegIdx < static_cast<int>(fms.legs.size())) {
                 CopyLegMetadata(leg, fms.legs[static_cast<size_t>(fmsLegIdx)]);
             }
@@ -327,20 +376,39 @@ bool ProcedureRouteBuilder::merge(const RouteSnapshot& fms,
     out.legCount = static_cast<int>(out.legs.size());
 
     int active = 0;
-    const int activeBase = prefixCount - 1;   // index of the join in out
+    const int activeBase = leadCount + prefixCount - 1;   // index of the join in out
+    bool mapped = false;
     if (fms.activeWpt >= 0 && fms.activeWpt < static_cast<int>(fms.wpts.size())) {
-        if (fms.activeWpt <= fmsJoin) {
+        if (fms.activeWpt < fmsFirst) {
+            for (int k = 0; k < leadCount; ++k) {
+                if (lead[static_cast<size_t>(k)] == fms.activeWpt) {
+                    active = k;
+                    mapped = true;
+                    break;
+                }
+            }
+        } else if (fms.activeWpt <= fmsJoin) {
             const std::string& want = fms.wpts[static_cast<size_t>(fms.activeWpt)].id;
             for (int i = 0; i < prefixCount; ++i) {
-                if (Upper(out.wpts[static_cast<size_t>(i)].id) == Upper(want)) {
-                    active = i;
+                if (Upper(out.wpts[static_cast<size_t>(leadCount + i)].id) ==
+                    Upper(want)) {
+                    active = leadCount + i;
+                    mapped = true;
                     break;
                 }
             }
         } else {
             active = activeBase + (fms.activeWpt - fmsJoin);
+            mapped = true;
         }
     }
+    // A CDU cache that starts on the runway reference (live ZULS 28R: index 0 is
+    // RW10L) names an active fix that no CIFP leg contains.  Falling back to 0
+    // then selected leg 0 - the single-point leg whose firstWpt == lastWpt - so
+    // guidance flew ROUTE/SYNTH straight at the first fix and every CIFP RF arc
+    // on the departure was skipped.  When the FMS active fix cannot be mapped
+    // onto the prefix, start on the first real leg instead of the null leg.
+    if (!mapped && active < 1 && out.wpts.size() > 1) active = 1;
     if (active < 0) active = 0;
     if (active >= static_cast<int>(out.wpts.size())) {
         active = static_cast<int>(out.wpts.size()) - 1;

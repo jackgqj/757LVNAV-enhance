@@ -1,5 +1,1059 @@
 # Changelog
 
+## 1.2.56-EXPERIMENT+fdlead+cdi2+seqfix — 2026-12-03
+
+Turn law rework: the fly-by turn is now FD-led (ToLiss style) instead of a
+fixed-time-table feed-forward, with the FD bar's lead over the wings bounded so
+the FF757 autopilot can actually follow it. Straight-leg CDI convergence and the
+sequencing fixes are unchanged.
+
+### What changed
+
+- **FD-led path turn** (`lnav_turn_mode=1`, default). The bank target is the
+  planned arc bank weighted by a feed-forward that fades in from 12 s before the
+  tangent point and out to zero 5 s before the arc end, plus 2.5 x the track
+  error against the arc tangent (radial-error look-ahead 2 NM). The bar moves
+  first and the wings follow it; nothing steps to full bank at zone entry and
+  nothing snaps level at the arc end.
+- **FD bar lead limited to 8°** (`lnav_turn_fd_max_lead_deg`). The FF757 AP rolls
+  at about 0.2 °/s per degree of bar-to-bank gap, so an unbounded bar pinned
+  itself at the 25° cap with the wings 12–15° behind (the 06:2x flight rolled to
+  25.7° and flew 0.33 NM outside the planned circle). With the limit the steady
+  roll is ~1.6 °/s and the bar stays just ahead of the wings.
+- **12 s lead-in, 5 s roll-out tail, 2° margin** (`lnav_turn_fd_roll_in_lead_sec`,
+  `…_roll_out_tail_sec`, `…_roll_out_margin_deg`). The roll-in to 22° takes ~14 s
+  with the lead limit, so the turn zone opens early enough to have bank on at the
+  tangent point, and the feed-forward is gone before the arc ends.
+- **Shallow corners scale the bank** (`FdTurnArcBankScale` = `clamp(Δ/25°, 0.15,
+  1.0)`). The planned radius comes from the bank limit, so a 3.4° corner used to
+  ask for the full 22°: the bar reached +19°, the wings +15°, and the track swung
+  6.8° past the outbound course before rolling back (live AND, 2026-12-03).
+- **The corner survives an FMS sequence** (`TurnHoldStillNeeded`). The FMS
+  sequences at its turn-anticipation point, which lies on the arc; releasing the
+  latch there handed the rest of the turn to the straight-leg law, whose command
+  only asymptotes to zero — the wings stayed banked and the track crossed the
+  outbound course (SUPAR -> OKTUG at 461 kt: 1.2° / 0.19 NM). The corner is now
+  latched while the arc is flown and held until the wings are within 2° of the
+  outbound course, guarded by `max(3 NM, 2.5 x turn radius)`.
+- **Sequencing guards from the development builds**: legs that start on an
+  FF757 pseudo-fix no longer take part in the turn latch, and the CDI deviation
+  at a turn-initiation point is no longer borrowed for the current leg (both
+  fixed the false `NAV UNABLE RNP` after a rescan re-projected `(500)`).
+- RF arc guidance, straight-leg CDI convergence and VNAV are unchanged.
+
+### Flight evidence
+
+2026-12-02 / 12-03, one machine, ZSHC departure and ZSPD departure, four flights:
+
+- 75° left (265 kt), 58.8° left (461 kt), 108° (464 kt) and 29.8° turns: radial
+  error -0.12 … +0.32 NM on the arcs, no sign flip in `bankCmd`.
+- 11 frames sat at the 25° cap on the 108° turn at 464 kt with a headwind
+  component — plan radius from groundspeed, i.e. command saturation.
+- Straight legs: `corr/cdi` median 10.00, CDI back to zero without crossing.
+
+### Validation
+
+`483 / 8 / 25 / 27 / 48 / 34 / 33` = **658 checks, 0 failures**, `ctest` 7/7.
+Import table: `KERNEL32.dll` + 12 x `api-ms-win-crt-*` + `XPLM_64.dll`.
+
+Package `757LVNAVPlus-win-1.2.56.zip` (1,033,122 B, 15 entries), win.xpl
+`9B06D563…34A3`, zip `ADA75A79…447E9`.
+
+## 1.2.56 dev build 5 — branch `tolix-turn` (+bnkscale) — 2026-12-03 (not flight-tested)
+
+User report on the first flight of `+turnhold` (ZSHC, 06:2x): "after passing AND
+it turned the other way".  The turn hold worked - the corner survived the
+sequence at both OKTUG and AND - but a shallow corner is flown with the full
+turn bank:
+
+- AND is a 3.4° course change (OKTUG -> AND 59.6°M, AND -> GOVNI 62.9°M).
+  `turnArcTotalDeg` was 3.4, yet the FD ramped to +19° of bank within 8 frames
+  and the wings reached +15.3°: track 59.3 -> 61.3 -> 64.4 -> 66.1, i.e. 6.8°
+  of swing for a 3.4° bend, 3.2° past the outbound course.  The FD then had to
+  bank -5.3° to pull it back.
+- Cause: `arcBankDeg` comes from the planned radius and groundspeed only
+  (460 kt at 22° = 7.6 NM), never from the size of the turn.  The 3.4° arc is
+  0.45 NM / 3.5 s long, while the 12 s turn-zone lead is 2.8 NM - six times the
+  arc - so the full bank goes out well before the corner and the aircraft turns
+  through the course before the fade can bring it back.
+
+Changes:
+
+- **`FdTurnArcBankScale(absDelta)`** = `clamp(Δ / 25°, 0.15, 1.0)`, applied to
+  the arc bank.  Turns of 25° and up are unchanged (the 58.8° and 75° corners
+  that were flown keep their full bank); a 3.4° bend gets 15% (~3.3°), a 12.5°
+  bend half.  The floor keeps a near-straight leg from getting no bank at all.
+
+Unit: 474 -> **483** checks in `757lvnv_tests` (658 total, 0 failures:
+483/8/25/27/48/34/33), `ctest` 7/7.  3 of the 9 new checks fail on the previous
+build.
+
+Deployed 06:5x (X-Plane closed); the previous binary is
+`win.xpl.bak-turnhold-1203` (there is also an unrelated 2026-11-28
+`win.xpl.bak-turnhold`, do not confuse the two).
+
+Still open: the 12 s lead-in itself is not capped by the turn size; scaling the
+bank covers it for now.  If a 8-15° corner still swings, cap the lead at
+`absDelta`.
+
+## 1.2.56 dev build 4 — branch `tolix-turn` (+turnhold) — 2026-12-02 (not flight-tested)
+
+User reports on the `+latchfix` flight (ZSHC, 21:5x): "the bank was reduced
+early (which caused the overshoot)" and "the deviation is too large, it should
+stay within 0.05 NM".  The first one is fixed here; the second is not.
+
+What the log shows (SUPAR -> OKTUG, 58.8° left, TAS 420 / GS 479, R 1.7 NM):
+
+- At arc 42 of 58.8° the FMS sequenced (`CDU active from page 1: 1 (SUPAR) ->
+  2 (OKTUG)`).  `turnFeedForwardWeight` went 0.82 -> 0 and the bank command
+  stepped from -25 to -13.6 within a frame or two: the corner geometry was
+  dropped and the straight-leg law (`k_track` 1.27 x the 10.7° of remaining
+  track error) took over.
+- That command only asymptotes to zero - unlike the arc's fade it never runs
+  out to level on the outbound course - so the wings stayed banked, the track
+  coasted 70.3 -> 61.8 -> 58.4 and crossed the course by 1.2° with a 0.19 NM
+  peak cross-track, then had to be pulled back.
+- Cause: `legStillAhead()` returns false as soon as the along-track passes the
+  corner, which on a fly-by corner happens ON the arc, 15-20° before the turn
+  is finished.  The FMS sequencing at that same point is normal behaviour, not
+  a glitch.
+
+Changes (ROUTE branch of `computeLnav`; the RF arc code is not touched):
+
+- **Turn hold across the sequence.**  While a fly-by arc is being flown the
+  leg is latched (`latchedLeg_ = guideLeg`), because the FMS may sequence
+  before the corner was ever latched.  When `legStillAhead()` turns false the
+  corner is no longer released immediately: `TurnHoldStillNeeded()` (pure
+  function in `guidance.h`) keeps it while the wings are more than 2° off the
+  outbound course, guarded by `max(3 NM, 2.5 x turn radius)` - a 400 kt / 22°
+  circle is 5.8 NM across, so a fixed 3 NM cut the hold short (found by the
+  unit test).
+- The corner keeps its own geometry during the hold, so the feed-forward keeps
+  fading on schedule and the wings arrive level; the arc releases as usual once
+  it completes, and straight legs keep the existing law.
+
+Unit: 458 -> **474** checks in `757lvnv_tests` (649 total, 0 failures:
+474/8/25/27/48/34/33), `ctest` 7/7.  The new block (60° corner, 400 kt,
+sequence at arc 40°) fails on the previous build (5 failures) and passes here.
+
+Deployed 22:08 (X-Plane closed); the previous binary is `win.xpl.bak-latchfix`,
+`+fdturn3` was restored from `757LVNAVPlus-win-1.2.55-fdturn3.zip` as
+`win.xpl.bak-fdturn3` (the old `bak-latchfix` name actually held that build).
+
+Not fixed, next: on the straight leg the cross-track sat at 0.11-0.16 NM and
+did not close (`bankCmd` ended at 0).  With `lnav_xtk_control_enable=0` the
+offset is only closed by the CDI convergence law (`gain 10°/NM`, 5.7 NM time
+constant), which asks for 0.78° at 0.08 NM; the FMS `cdi` reads about half the
+reconstructed `xtk`, and the loop follows the smaller number.
+
+## 1.2.56 dev build 3 — branch `tolix-turn` (+latchfix) — 2026-12-02 (not flight-tested)
+
+User report on the first flight of `+fdturn3` (ZSHC SUPA8D, 21:2x): "heading
+stuck" — a screenshot at HC307 with the aircraft still on TRK 159, the course
+of the leg *before* HC307, where the route turns 90° left.
+
+What the log shows:
+
+- The reader did its job: it held HC604 through the turn, then advanced to
+  HC307 (`CDU active from page 1: 1 (HC604) -> 2 (HC307)`, route dump
+  `active=2 activeId=HC307`).  Every steering frame afterwards still said
+  `active=1 next=2 base=234.1 course=159.0 arc=75.1/75.1` for 25 s.
+- Cause: a CDU rescan during the turn re-projected the FF757 pseudo-fix
+  `(500)` from its proper place (30.21N 120.39E) to 17 NM **beyond** HC604
+  (29.90N 119.96E).  Leg 1 became `(500) -> HC604` pointing backwards, the
+  aircraft's projection on it was "short of the end" forever, and when the
+  reader advanced, the sticky turn latch (`legStillAhead`) adopted that leg as
+  "the corner still being flown" and never let go.
+- The FD-led turn itself was fine: `rerr` stayed within +0.12 … +0.21 NM of
+  the planned circle for the whole 75° (first build: 0.33).  But the FD bar
+  and the bank sat at the 25° limit from 15° to 57° of the arc: TAS was above
+  GS in the first half of the turn (wind 276/28), the plan radius is taken
+  from groundspeed, and holding that circle needed more than 26°.  Not changed
+  here; noted for the turn law.
+
+Changes (both in the ROUTE branch of `computeLnav`; the RF arc code is not
+touched):
+
+- **Latch ignores legs that start on a pseudo-fix.**  The ROUTE branch already
+  flies such a leg as a single-point leg with a CDI-derived inbound; the
+  latch now applies the same rule (`placeholderIdent(start)`), so no
+  re-projection of `(500)` can hold the aircraft on a finished corner.
+- **CDI cross-track is only borrowed while the CDI is on this leg** (within
+  10° of the synthetic inbound course).  The FMS sequences at its
+  turn-initiation point; the CDI deviation then refers to the *next* leg and
+  read −2.15 NM with the aircraft on its inbound, which raised a false
+  `NAV UNABLE RNP: ANP 3.24` one second later.
+- Unit: 440 → **458** checks in `757lvnv_tests` (631 total, 0 failures:
+  458/8/25/27/48/34/33), `ctest` 7/7.  The two new blocks fail on the
+  previous build (3 failures) and pass on this one.
+
+Deployed 21:41 (X-Plane closed); the previous binary is `win.xpl.bak-latchfix`.
+
+## 1.2.56 dev build 2 — branch `tolix-turn` (+fdturn3) — 2026-12-02 (flight-tested 21:2x)
+
+User report after the first flight of the branch: "when the FD bar moves, the
+roll does not follow it".  The log (ZSHC, 06:2x) agrees and shows why:
+
+- **The FF757 autopilot rolls at about 0.2°/s per degree of gap between FD bar
+  and bank** (cap ~3°/s, ~1.5 s delay), fitted on the HC306 → HC606 turn:
+  FD target +25 (the limit) within 5 s of the turn zone, bank +4.7 / +18.7 /
+  +25.7 at 5 / 10 / 15 s.  ToLiss rolls at ~3°/s with the bar only 5–7° ahead;
+  the FF757 needs a 12–15° gap for that rate.  With the first build the bar sat
+  12–15° ahead of the wings and pinned at 25° for most of the arc, the
+  aircraft rolled to 25.7° (plan 22°) and flew 0.33 NM outside the circle.
+- The first build's 3 s lead assumed a fast AP (simulation 0.02 NM outside);
+  with the real AP the bank at the tangent point was ~1°, hence the wide arc.
+
+Changes:
+
+- **FD lead limiter** `lnav_turn_fd_max_lead_deg` = **8°**: while the arc owns
+  the bank the FD target is clamped to bank ± 8°.  The bar now moves just
+  ahead of the wings and the aircraft follows it (steady ~1.6°/s roll), the
+  ToLiss look.  **0 = off** (first-build behaviour).
+- **Lead 3 → 12 s** (`lnav_turn_fd_roll_in_lead_sec`): the roll-in to 22° takes
+  ~14 s with the limit, so the turn zone opens 12 s before the tangent point
+  (~1 NM at 300 kt) and ~12° of bank is on at the tangent point.
+- **Roll-out tail** `lnav_turn_fd_roll_out_tail_sec` = **5 s**: the
+  feed-forward is gone 5 s before the arc end (the bank lags the bar by ~5 s),
+  and the fade window uses the roll rate the autopilot can sustain
+  (0.2 × lead limit) instead of the FD slew rate.
+- FD re-engagement no longer snaps: on (re)init the bar starts at the current
+  bank and slews.  In the 06:2x flight the first write after LNAV authority
+  was regained jumped straight to −25°.
+- Servo log: new `fd=` (the FD bar actually written, slew limited) and one
+  line per second while a turn is in progress (5 s elsewhere), so the
+  bar/bank relationship can be read off the log.
+- `tools/fdturn_sim_ff757.py`: closed-loop sim with the FF757 AP model.
+  It reproduces the flight (first build 0.33 NM outside, bar 12° ahead);
+  the new build: ≤0.03 NM outside / 0.03–0.04 inside, bar ≤7° ahead, bank 12°
+  at the tangent point and 14–17° at the arc end, overshoot ≤1° (300 kt/90°,
+  265 kt/75°, 400 kt/60°).
+- Unit: 425 → **440** checks in `757lvnv_tests` (615 total, 0 failures:
+  440/8/25/27/48/34/33), `ctest` 7/7.
+
+Trade-off: a tighter FD follow means a slower roll-in than ToLiss (14 s vs
+8 s), so the roll starts ~1 NM before the ND arc; the inbound-course reference
+in the lead window keeps the early turn to a few degrees of track.
+`lnav_turn_fd_max_lead_deg=10` rolls in faster (bar 8–9° ahead), 6 tighter.
+
+Also seen in the same flight, not changed here: the HC604 corner was flown as
+a 25° bank turn 5 NM early with a `NAV UNABLE RNP` — the FF757 route
+renumbering (pseudo-fix `(500)` dropped on rescan) turned the new leg into the
+active one before the latch could hold it.  Known residual from 1.2.55
+(HANDOFF §8.0a).
+
+## 1.2.56 dev build 1 — branch `tolix-turn` (+fdturn) — 2026-12-02
+
+Goal: make the fly-by turn behave like the ToLiss A346 — *the roll follows the
+FD bar, and when to roll is decided by the route line, not by the moment a
+turn zone is entered*.  Reference: user video `2026-12-02 05-37-12.mp4`
+(ZSHC HC604 → HC307, 75° left turn, GS 254–270 kt).
+
+**What ToLiss does (measured from the video).** Heading steady until the
+tangent point; the FD bar moves 2–3° first; bank 0 → 22–25° over ~8 s
+(≈3°/s) and stays 5–7° ahead of the aircraft; turn rate ≈2°/s → R ≈ 2.1–2.2 NM,
+i.e. a **22–25° bank arc, lead factor 1.0**. The ND draws that arc and the
+aircraft symbol stays on it the whole way.
+
+**What the plugin did (1.2.55, 2026-11-29 log).** Arc at 17°→20° bank × lead
+factor 1.4 (wide and early); on entering the turn zone `bankCmd` stepped
+0 → 18° in one frame, `course` jumped +7.6–8.9° (1 NM look-ahead on a 0.13 NM
+radial error); inside error up to 1.4 NM and 7–8° of heading lag in the turn.
+
+**New default law — `lnav_turn_mode=1`, FD-led path turn.**
+
+- Geometry: `lnav_turn_lead_factor` **1.4 → 1.0**, `lnav_turn_bank_deg` /
+  `lnav_turn_bank_high_deg` **17 / 20 → 22 / 22** (ToLiss steady bank). The
+  planned arc is the one the ND draws.
+- The FD target is a continuous function of position on the planned path:
+  `bank = w·φ_arc + k·(track error)` with the feed-forward weight `w` ramped
+  0 → 1 before/into the arc and 1 → 0 over a roll-out window at the end.
+  Mid-arc the reference is the arc tangent with a 2 NM radial look-ahead
+  (`lnav_turn_fd_radial_lookahead_nm`); in the roll-out window it is the
+  outbound course. After the arc the normal straight law takes over seamlessly.
+- Roll-in lead: the turn zone opens `lnav_turn_fd_roll_in_lead_sec` = **3 s**
+  before the tangent point (reference still the inbound course, only the
+  feed-forward grows). Closed-loop simulation (AP lag 0.6 s, 3°/s rate limit):
+  starting from zero *at* the tangent point leaves the aircraft 0.15 NM outside
+  the circle while it rolls; 3 s → 0.02 NM.
+- Bank margin: with the arc bank at the 25° limit the roll-in lag can never be
+  recovered and the aircraft flies 0.13–0.23 NM outside; 22° keeps 3° in hand.
+- FD bar slew `lnav_bank_rate_deg_s` **6 → 3°/s** (ToLiss roll rate).
+- Roll-out window = turn rate × roll-out time + `lnav_turn_fd_roll_out_margin_deg`
+  (2°): overshoot past the outbound course 0.4–3° in simulation (2.6–5.4° with
+  the earlier half-time window).
+- New keys: `lnav_turn_mode`, `lnav_turn_fd_k_track` (2.5),
+  `lnav_turn_fd_radial_lookahead_nm` (2.0), `lnav_turn_fd_roll_in_lead_sec` (3.0),
+  `lnav_turn_fd_roll_in_sec` (2.0), `lnav_turn_fd_roll_out_margin_deg` (2.0).
+- Servo log gains `w=` (feed-forward weight), `tot=` (turn angle), `ro=`
+  (roll-out window).
+- **`lnav_turn_mode=0` restores the legacy feed-forward law unchanged** (set
+  `lnav_turn_lead_factor=1.4`, `lnav_turn_bank_deg=17`, `lnav_turn_bank_high_deg=20`,
+  `lnav_bank_rate_deg_s=6` for the exact 1.2.55 behaviour).
+- Unit: 425/8/25/27/48/34/33 = **600 checks, 0 failures**, `ctest` 7/7.
+- `tools/fdturn_sim.py`: the closed-loop simulator used for the tuning (pure
+  Python; compares the legacy law with the FD-led law).
+
+Not yet done: flight test on the FF757; `README.md` / `RELEASE_NOTES.md` still
+describe the 1.2.55 release and are updated when the branch is merged.
+
+Simulation summary (265 kt/75°, 450 kt/90°, 180 kt/30°, 180 kt/90°; max radial
+error in the arc, heading lag at mid-arc, overshoot past the outbound course):
+
+| Law | outside / inside (NM) | lag (°) | overshoot (°) |
+| --- | --- | --- | --- |
+| legacy 1.2.55 (20°, lead 1.4, 6°/s) | 0.01 / 0.02–1.95 | −1 … −8.5 | 4.6–8.3 |
+| FD-led, bank 25°, lead 3 s | 0.04–0.24 / 0.001 | −0.5 … +5 | 0–1.7 |
+| **FD-led, bank 22°, lead 3 s (shipped)** | **0.02 / 0.003** | **−0.5 … +2.8** | **0–3** |
+| FD-led, bank 22°, lead 4 s | 0.00 / 0.006 | 0 … +0.4 | 0–3.8 |
+
+## 1.2.55-EXPERIMENT+rfstyle+arcguard+noxtk+cdi2+seqfix — 2026-11-29
+
+User report after the first `+seqfix` flight: on straight legs the lateral
+offset was never corrected.  The log confirms it and the cause is the CDI
+convergence **law**, not a stuck controller: on a 56 NM leg the FMS CDI held
+0.17-0.21 NM (dot +0.17..+0.21) for 40 NM while `corr` was only +0.11 deg;
+on the preceding leg 0.2 NM at 16 NM gave +0.44 deg.  `atan2(lnavGain * cdi /
+cdiDistance)` aims the aircraft at the fix, so the intercept angle is a
+fraction of a degree for most of any long leg and the aircraft flies parallel.
+
+- New `lnav_cdi_converge_gain_deg_per_nm` = **10 deg/NM** (0..40).  While > 0
+  the correction is `gain * cdiDeviation`, independent of the distance to
+  the fix: 0.2 NM -> 2 deg, 0.6 NM and beyond -> the 6 deg cap.  The command is
+  proportional to the deviation and acts on the ground track, so the offset
+  decays exponentially (e-fold distance 57.3/gain NM = 5.7 NM) without
+  crossing to the other side, and a steady crosswind is rejected.
+  **0 restores the previous aim-at-the-fix law.**
+- Unchanged: source (GPS CDI, sign calibrated by `cdiSign_`), 0.05 NM dead
+  band, the 10 deg FMS-course guard, straight-legs-only gating (no fly-by arc,
+  no turn zone), `lnav_cdi_converge_enable` / `_max_deg`.  RF ARC branch,
+  RF-style fly-by law, `arcguard`, `noxtk` and the sequencing fixes untouched.
+- Servo log gains `cdi=` (the CDI deviation used for convergence, NM).
+- Unit: 11 new checks in `757lvnv_tests` (law, sign, cap, guards, legacy
+  fallback, and end-to-end through `computeLnav` with the default config).
+
+Regression: 367/8/25/27/48/34/33 = **542 checks, 0 failures**, `ctest` 7/7.
+Flight-tested 2026-11-29 (straight-leg offsets converge, `corr/cdi` = 10; see
+`RELEASE_NOTES.md` for the residual items).  Packaged as `757LVNAVPlus-win-1.2.55.zip`.
+
+## 1.2.55-EXPERIMENT+rfstyle+arcguard+noxtk+cdi+seqfix — 2026-11-29
+
+Fixes the top items of the 11:40 flight (`…+noxtk+cdi`, HANDOFF.md §8.1):
+three false **NAV UNABLE RNP** alerts and the sequencing fight that put the
+route back on the single-point HC604 leg mid-turn.  The RF-style fly-by law,
+the RF ARC branch, `arcguard`, `noxtk` and the CDI convergence are untouched.
+
+- **ANP measured against the path being flown** (#3).  The ROUTE branch fed
+  `|xtk|` relative to the inbound *extension* into `updateRnp()`; on a 90 deg
+  fly-by at R 4.46 NM that reads 2.1 -> 2.8 NM with the aircraft exactly on its
+  planned circle.  The monitor is now fed after the turn-anticipation block:
+  `|radialErr|` while on the planned arc (as the RF branch does), the
+  outbound cross-track once the arc is complete, `|xtk|` otherwise.  A real
+  1.5 NM deviation from the circle still alerts (unit control).
+- **A rescan no longer rewinds the active index** (#1).  `finishScan()` preferred
+  the page-1 index unconditionally; it goes stale during the multi-second scan
+  while the Airnav anchor advances, and the rescan then dragged `active` back
+  (`scan done active=0` ~6 NM after HC604, mid-turn to HC307).  New
+  `RescanKeepIndex()`: page 1 may pull the index forward, never back; a
+  legitimate rewind is left to the next page poll, which has the guards.
+- **Single-point first leg keeps its corner** (#2).  Two parts:
+  1. `RouteLeg::inboundCourseTrueDeg` (true course printed on the LEGS row)
+     lets `ActiveFixReached()` protect the first *real* fix of a mid-route scan
+     through a synthetic inbound line, instead of releasing it unconditionally.
+     Dynamic FF757 pseudo-fixes stay a free release.
+  2. `SyntheticInboundCourse` in `guidance.cpp`: the synthetic inbound of that
+     leg was rebuilt from the FMS CDI course every frame, so the FMS
+     sequencing step (234 -> 153 at HC604, right at the arc start) rotated
+     the line and the planned arc was abandoned ten degrees in, homed at full
+     bank, ANP 2.94 NM.  A course step is now adopted only after ~2 s of
+     persistence and never once the turn zone has frozen the leg.
+- **`held (fix ahead)` logged once per (fix, target) pair** (#7): the Airnav
+  poll runs every 0.5 s and a 90 deg arc is held for a minute (421 identical
+  lines, ~15% of the 11:40 log).
+- Servo log gains `rerr=` (radial error against the planned fly-by circle, +
+  = outside) so the arc-recentre question (#4) can be judged from the log
+  instead of the inbound-relative `xtk`.  `CIFP procedure: SUPA8D ,` no
+  longer prints an empty transition.
+- **New test suite `757lvnv_sequencing_tests`** (`tests/sequencing_tests.cpp`):
+  the active-index gate helpers moved from a private namespace in
+  `cdu_reader.cpp` into header-only `src/sequencing.h` and are now unit-tested
+  on the real ZSHC SUPA8D geometry.  Guidance tests add the ANP path reference
+  (with the off-arc control) and the frozen synthetic inbound.
+
+Not changed on purpose: the 2 -> 1 `active` changes after a rescan are the
+cache being renumbered (the fix drops off page 1), not a rewind — `activeId`
+stays on the same fix.  A runway-start route now holds its single-point first
+leg until ~1.5 NM past the threshold (the same release every other leg has).
+
+Regression: 356/8/25/27/48/34/33 = **531 checks, 0 failures**, `ctest` 7/7.
+Not yet flight-tested; the release package remains `757LVNAVPlus-win-1.2.54.zip`.
+
+## 1.2.55-EXPERIMENT+rfstyle+arcguard+noxtk+cdi — 2026-11-29
+
+With `lnav_xtk_control_enable=0` a straight leg held the correct heading but
+kept a constant lateral offset.  Answer the user's question by using the
+**FF757 / X-Plane GPS CDI** as the convergence source on straight legs instead
+of our reconstructed route xtk.
+
+Why CDI is the better source: it is the deviation the FMS actually displays,
+its dot sign is calibrated against a trusted route (`cdiSign_`), it saturates
+with the CDI scale, and `cdiFallback` already has a gentle
+`atan2(gain*correction / distance)` law.  The earlier 25 deg route intercept
+and the phantom cross-track from reconstructed geometry were the source of the
+repeated right-bank twitches.
+
+- New `lnav_cdi_converge_enable` = **1** (0 disables -> pure heading hold) and
+  `lnav_cdi_converge_max_deg` = **6 deg**.
+- New `GpsCdiConvergeDeg()` helper, applied in `guidance.cpp` just after
+  `desiredTrue -= interceptDeg`.  Since both `navTargetMag` and the direct bank
+  controller derive from `g_lnav.desiredCourseMagDeg`, one change drives both
+  outputs.  6 unit checks (sign, deadband, cap, disabled, disagreement).
+- Guards: only while `lnavXtkControlEnable=0`; only on straight legs
+  (`!flybyArcActive`, `turnProgress<=0`); only when `cdi.valid && xtkValid`;
+  only when the FMS CDI course agrees with our leg within 10 deg (a sequencing
+  jump onto another leg otherwise injects a wrong correction); sub-0.05 NM
+  noise ignored.  RF ARC branches and the fly-by arc radial law are untouched.
+- GPS CDI input, `cdiSign_` calibration and the `cdiFallback` branch are
+  unchanged.
+
+Regression: 413 checks, 0 failures (6 suites), `ctest` 6/6.  Verify in flight
+that straight-leg offsets decay without reintroducing banking twitches.  The
+release package remains `757LVNAVPlus-win-1.2.54.zip`.
+
+## 1.2.55-EXPERIMENT+rfstyle+arcguard+noxtk — 2026-11-29
+
+Remove cross-track from the **control chain**, on the user's request after the
+oscillation reports.  xtk was implicated in nearly every right-bank twitch and
+S-turn: the leg-change `+24.5` came from the 25 deg intercept angle on
+`desiredCourse`, and the severe oscillation came from a full opposite-bank
+capture after the RF law over-turned.
+
+- New `lnav_xtk_control_enable` = **0 (disabled)**.  With 0, xtk no longer
+  contributes to:
+  1. `legIntercept()` in `guidance.cpp` (desired-course intercept / Boeing
+     capture angle, including its corner-carry state),
+  2. the L1 look-ahead correction in `plugin.cpp`,
+  3. `ComputeBankCommandDeg()`'s `kXtk * xtkAngle` term.
+  Steering is then the leg course plus the RF arc radial correction only.
+- A new `ControlXtkNm()` helper gates the values; 4 unit checks.
+- **Kept**: xtk measurement for logs, published datarefs, RNP/ANP monitoring,
+  and the GPS CDI source (a separate navigation input that needs it).  Also
+  kept all legacy xtk config keys (`lnav_bank_k_xtk`, `lnav_xtk_blend_nm`,
+  `lnav_max_intercept_deg`, ...) so setting `lnav_xtk_control_enable=1`
+  restores the exact previous behaviour without rebuilding.
+- Historical unit tests that assert the legacy intercept angles now set
+  `cfg.lnavXtkControlEnable = 1.0`; a new block verifies the disabled default
+  (desired course = leg course, xtk still reported).
+- **Expected trade-off**: on a long straight leg the aircraft holds the correct
+  HEADING but no longer actively converges back to the course line, so a
+  lateral offset persists.  Verify in flight; set the switch to 1 if convergence
+  is needed.
+- `lnav_bank_leg_hold_sec=0.2`, `lnav_flyby_rf_lookahead_nm=1`, the roll-out
+  clamp, the arcguard fall-back and the RF ARC branch are unchanged.
+
+Regression: 407 checks, 0 failures (6 suites), `ctest` 6/6.  The release
+package remains `757LVNAVPlus-win-1.2.54.zip`.
+
+## 1.2.55-EXPERIMENT+rfstyle+arcguard+hold02r — 2026-11-29
+
+Fix severe oscillation.  The RF-style law had **no roll-out constraint**: once
+the aircraft drifted off the synthetic fly-by circle, `radialNow` kept
+advancing and the target course sailed past the outbound course.  Live 10:58
+trace on a 90 deg left turn (159.0 -> 68.8): `course` fell to **50.9** with
+`corr=-108.06` (108 deg of turn), aircraft track 54.6.  The leg change then
+applied a 25 deg intercept (`course=93.8`) and `bankCmd=+24.5`; combined with
+CDU rescans flipping `active` 1 <-> 2 (7 changes, 215 `held` lines) this
+produced an S-shaped oscillation and `ANP 7.99 nm exceeds RNP 2.00 nm`.
+
+- `FlybyArcDesiredTrueDeg()` gains an optional `nextCourseDeg` argument: the
+  RF tangent + `atan2` correction law is **unchanged**, but the result is
+  clamped at the outbound course whenever it would turn past it.  A 4-arg
+  overload (NaN) keeps existing callers/tests working.  `guidance.cpp` passes
+  `nextCourseTrue`.  4 new unit checks.
+- `lnav_bank_post_arc_xtk_suppress_sec` default **1.5 -> 0**.  That gate could
+  not stop the leg-change right roll: the command came from the 25 deg
+  INTERCEPT angle on `desiredCourse`, not from the bank controller's `xtk`
+  term.  The key and helper stay available from cfg (0 = off) for experiments.
+- `lnav_bank_leg_hold_sec` stays **0.2**; `lnav_flyby_rf_lookahead_nm` stays
+  **1**; the RF ARC branch, bank feed-forward and arcguard fall-back are
+  untouched.
+
+Regression: 400 checks, 0 failures (6 suites), `ctest` 6/6.  The release
+package remains `757LVNAVPlus-win-1.2.54.zip`.  If oscillation persists, the
+last clean configuration is `win.xpl.bak-hold0` (arcguard + hold 0.5).
+
+## 1.2.55-EXPERIMENT+rfstyle+arcguard+hold02 — 2026-11-29
+
+Fix the remaining right-bank over-correction.  With `lnav_bank_leg_hold_sec=0`
+the 1.2.53 leg-change twitch came back: on the switch
+(`active 1 -> 2`, `base 118.3 -> 59.6`, `ff 1 -> 0`, `arc=38.1`) the command
+went **-14.2 -> +8.1 -> +10.0** and the real roll went **-14.7 -> +7.6**
+before returning to the left turn.  `xtk` had been re-measured against the
+outbound leg (-0.53 NM) while the aircraft still had ~12 deg of roll-out left,
+so the normal controller pulled it to the right.  `ArcFeedForwardFallbackDeg`
+only guards frames that are still on the arc, so it cannot cover the leg change.
+
+- `lnav_bank_leg_hold_sec` **0 -> 0.2 s** (user request): a short freeze again
+  smooths the leg-change / ff-drop transient without the 0.5 s lag.
+- New `lnav_bank_post_arc_xtk_suppress_sec` = **1.5 s** (0 disables): for a
+  short window after leaving a fly-by arc, cross-track is ignored in the bank
+  command while **track-error control stays active**.  This covers the whole
+  roll-out (log samples are ~1.5-2 s apart, so a 0.2 s freeze alone cannot)
+  without freezing the bank target.  RF ARC legs never arm the gate.
+- New `PostArcXtkSuppress` helper with 5 unit checks.  Guidance geometry, the
+  RF-style law and the arcguard fall-back are unchanged.
+
+Regression: 396 checks, 0 failures (6 suites), `ctest` 6/6.  The release
+package remains `757LVNAVPlus-win-1.2.54.zip`.
+
+## 1.2.55-EXPERIMENT+rfstyle+arcguard+hold0 — 2026-11-29
+
+Two housekeeping changes to the experimental build, on user request.  The
+RF-style fly-by guidance law and the arcguard bank protection are untouched.
+
+- `lnav_bank_leg_hold_sec` default **0.5 -> 0**.  The arcguard fall-back now
+  keeps the bank command in the planned turn direction when the feed-forward
+  is dropped, so the leg-change / ff-drop freeze only adds a lag; disabling it
+  removes that lag.  Setting a small value still re-enables it if a transient
+  roll reappears.  The live `757LVNAVPlus.cfg` is synced after X-Plane exits.
+- **`LVNV_VERSION` shortened** from the 170-character cumulative patch string
+  (`1.2.55-EXPERIMENT+vnav-profile+...+rfstyle+arcguard`) to
+  `1.2.55-EXPERIMENT+rfstyle+arcguard+hold0`.  The status-window header draws
+  `LVNV_NAME "  v" LVNV_VERSION` directly, so the old string overflowed the
+  window.  Historical patch markers now live in this changelog instead of the
+  binary's version string; the log still records a binary-distinct version.
+
+Regression: 391 checks, 0 failures (6 suites), `ctest` 6/6.  The release
+package remains `757LVNAVPlus-win-1.2.54.zip`.
+
+## 1.2.55-EXPERIMENT+arcguard — 2026-11-29
+
+**Experimental, not a release build.**  Keeps the RF-style fly-by guidance law
+exactly as flight-tested (the user confirmed smooth, well-tracked arcs) and
+fixes only its one defect: a sudden full-bank roll to the RIGHT in the middle
+of a LEFT arc.
+
+Live trace (09:45, `1.2.55-EXPERIMENT+rfstyle`): on the left arc
+`ff=1 tb=1/-14.6 bankCmd=-15.4` at `arc=34.7`; at `arc=37.8` the feed-forward
+was dropped (`ff=0`) with `active=1 -> 1` and `base` unchanged, and `bankCmd`
+flipped to **+25.0** — the aircraft rolled right (`bank` -13.7 -> +8.5) before
+resuming the left turn.  `xtk` against the straight leg had grown to -2.45 NM.
+
+Cause: `ComputeBankTarget()`'s direction-consistency checks see the RF-style
+target course cross to the right of the aircraft's heading, drop the
+feed-forward, and fall through to `ComputeBankCommandDeg()`, whose `xtk` is
+measured against a straight leg and is meaningless mid-arc.  `BankLegHold`
+only watched `activeLeg` / base course, so it could not catch this path.
+
+Changes (guidance geometry and the RF ARC branch are **untouched**):
+- `LnavResult::flybyArcActive` marks only the experimental fly-by arc block;
+  RF ARC legs stay false, so their bank controller is unchanged.
+- New `ArcFeedForwardFallbackDeg()` keeps the planned turn direction with the
+  same +/-4 deg track trim when the feed-forward is dropped on such an arc;
+  it can never reverse the turn.  Gated on `lnav_flyby_rf_lookahead_nm > 0`,
+  so setting it to 0 restores the exact 1.2.54 behaviour.
+- `BankLegHold::apply()` now also freezes the target on a feed-forward
+  1 -> 0 transition (4 new unit checks), covering the transient from any cause.
+- `FlybyArcDesiredTrueDeg()` is restored to the RF ARC +/-30 deg cap; the
+  earlier idea of weakening the law to 20 deg was discarded per user feedback.
+- 4 unit checks for the fallback helper.
+
+Regression: 391 checks, 0 failures (6 suites), `ctest` 6/6.  The bank
+controller in `plugin.cpp` has no unit coverage beyond these helpers; verify
+in flight.  `757LVNAVPlus-win-1.2.54.zip` remains the release package.
+
+## 1.2.55-EXPERIMENT+rfstyle — 2026-11-29
+
+**Experimental, not a release build.**  The complete pre-experiment state is
+backed up in `backup-v1.2.54/` (source, tests, docs, `build/dist/64/win.xpl`,
+the 1.2.54 zip, the deployed `win.xpl` and the live cfg).
+
+Borrow the RF ARC guidance law for ordinary fly-by arcs, at the user's request.
+The RF branch steers the tangent at the aircraft's **current radial** plus a
+look-ahead correction back to the circle:
+
+```text
+desired = radialNow + dir*(90 + clamp(atan2(radialErr, L), +/-30 deg))
+```
+
+The legacy fly-by law used a fixed time-table (`inbound course + already-swept
+angle + 1.5*asin(radialErr/R)`), which is open loop once the aircraft is off
+the circle.  **The RF ARC branch itself is untouched** (it carries a
+do-not-modify-without-approval notice); only the fly-by arc block now calls the
+same formula through a new helper.
+
+- New `lnav_flyby_rf_lookahead_nm` = **1.0 NM**; **0 disables** the experiment
+  and restores the exact 1.2.54 law without rebuilding.
+- New inline `FlybyArcDesiredTrueDeg()` with 6 unit checks.
+- Roll-out freeze, bank feed-forward, radial bank feedback and the leg-change
+  hold are unchanged.
+
+Regression: 383 checks, 0 failures (6 suites), `ctest` 6/6.  This build is for
+flight testing only — `757LVNAVPlus-win-1.2.54.zip` remains the release
+package.
+
+## 1.2.54+hold05 — 2026-11-29
+
+Shorten the leg-change bank-target hold from **1.0 s to 0.5 s**
+(`lnav_bank_leg_hold_sec`), on the user's request.  No logic change: the same
+`BankLegHold` freezes the previous direct-bank target across a leg change, just
+for a shorter window; the clamp (0..5 s), the 0-disable path and all other
+parameters are unchanged.
+
+Synchronised across `src/config.h`, `docs/CONFIG.md`, `RELEASE_NOTES.md`, the
+live `757LVNAVPlus.cfg` (applied after X-Plane exits, because `SaveConfig()`
+rewrites it on shutdown) and the release package.
+
+Regression: 377 checks, 0 failures (6 suites), `ctest` 6/6.
+
+## 1.2.53+leghold — 2026-11-29
+
+Fix "a brief roll to the right, then the left turn continues" at a leg change
+(live ZSHC SUPA8D, 08:04).  At the switch (`ovr=1`, `base` 234.1 -> 158.9,
+`ff=0`, `xtk` re-measured to -2.36 NM) `bankCmd` jumped **-17.0 -> +15.6**;
+the 6 deg/s rate limiter then carried the real roll through zero (`bank=+3.3`)
+before the next frame commanded -25.0.  Cause: on the new leg the cross-track
+term briefly out-votes the track error, so `ComputeBankCommandDeg()` returns a
+target of the opposite sign.
+
+- New `BankLegHold` freezes the previous direct-bank target for
+  `lnav_bank_leg_hold_sec` (**1.0 s default, 0 disables**) whenever
+  `activeLeg` or the base course changes.  No guidance geometry, no RF code and
+  no steady-state control law is touched.
+- New config key `lnav_bank_leg_hold_sec` (clamp 0..5 s), documented in
+  `docs/CONFIG.md`.
+- 6 unit checks for the hold (first sample, freeze, expiry, base-drift
+  tolerance, disable).
+
+Regression: 377 checks, 0 failures (6 suites), `ctest` 6/6.
+
+## 1.2.52+gain4 — 2026-11-29
+
+Tune the (bounded, damped) arc radial bank feedback from **3/3 to 4/4** on the
+user's request, after the 1.2.51 conservative build proved safe in flight.
+`lnav_bank_arc_radial_damp=6` and all three hard constraints (cap, rate
+damping, no-reverse clamp) are unchanged; `guidance.cpp` is untouched.
+
+- `lnav_bank_arc_radial_gain` 3 -> **4 deg/NM**
+- `lnav_bank_arc_radial_max_deg` 3 -> **4 deg**
+- Arc bank ceiling becomes about `14.6 + 4 + 4 = 22.6 deg`, still below the
+  25 deg bank limit, so the 1.2.49 wind-up cannot recur.
+
+The shipped default and the live `757LVNAVPlus.cfg` are kept in sync (the live
+cfg is applied once X-Plane has exited, because `SaveConfig()` rewrites it on
+shutdown).  Regression: 371 checks, 0 failures (6 suites), `ctest` 6/6.
+
+## 1.2.51+arcfix — 2026-11-29
+
+Keep the arc radial bank feedback but make it bounded and damped, instead of
+disabling it (1.2.50).  1.2.49 drove `bankCmd` to the 25 deg limit and pushed
+the aircraft through the planned circle; 1.2.50 switched the term off.  This
+build re-enables it with three hard constraints:
+
+- `lnav_bank_arc_radial_gain` **3 deg/NM** (was 8),
+  `lnav_bank_arc_radial_max_deg` **3 deg** (was 8).  Arc bank can now reach at
+  most `turnBankDeg + 3 + 4` (track term) ~= 22 deg — no 25 deg wind-up.
+- New `lnav_bank_arc_radial_damp` = **6**: the rate of radial error backs the
+  correction off as the error closes (no overshoot).
+- The result is also clamped to `|turnBankDeg| - 0.5`, so the total bank can
+  never reverse the planned turn.
+- `radialCorrDeg` in `guidance.cpp` is **unchanged** — no geometry regression,
+  and setting gain to 0 still restores the plain 1.2.48 behaviour.
+
+An offline closed-loop simulation could not reliably separate the candidate
+gains (the simplified model lacks the arc-exit hand-off), so the design is
+deliberately conservative rather than tuned for maximum response.  8 unit
+checks cover the helper (sign, deadband, cap, damping, no-reverse, disable).
+
+Regression: 371 checks, 0 failures (6 suites), `ctest` 6/6.  The bank
+controller in `plugin.cpp` has no unit coverage; verify in flight.
+
+## 1.2.50+revertarc — 2026-11-29
+
+Revert the 1.2.49 arc radial bank feedback.  **It made the turn worse, not
+better**, and the user's screenshot at 07:34 caught it: at only `turn=38%` the
+aircraft was already at `bank=-23.0`.
+
+Live trace (1.2.49, ZSHC SUPA8D): on the arc `bankCmd` climbed -11.6 ->
+-25.0 (capped), `xtk` first converged -0.87 -> -0.23 and then diverged to
+-2.82, and the last frame flipped to `bankCmd=+25.0` — the aircraft was
+pushed through the circle and had to be recovered with full opposite bank.
+Compared with 1.2.48 (shallow but monotonic), this is an unstable oscillation.
+
+Cause: `guidance.cpp` already closes the radial loop by adding
+`radialCorrDeg` (up to +/-25 deg) to `desiredTrue`.  The new
+`ArcRadialBankCorrectionDeg()` fed the *same* `radialErr` into `bankCmd` as
+well, so one deviation was corrected twice — once in the target course and
+once in the roll command.
+
+- `lnav_bank_arc_radial_gain` default **8 -> 0** (and the live cfg).  With
+  gain 0 the behaviour is exactly 1.2.48: `turnBankDeg + +/-4 deg` track
+  correction, no radial term.
+- The helper, its 6 unit checks and the two config keys are kept so a small
+  gain (2-3) can be tried later under control; nothing is enabled by default.
+- `docs/CONFIG.md` now documents the double-correction risk.
+
+Regression: 369 checks, 0 failures (6 suites), `ctest` 6/6.
+
+## 1.2.49+arcradial — 2026-11-29
+
+Arc bank feedback fix (live: ZSHC SUPA8D, 07:22 — on the fly-by arc `bankCmd`
+stayed around 17 deg while `xtk` grew 0.14 -> 0.93 NM; as soon as the arc was
+abandoned the command jumped to 24.6 deg. "Too little bank in the arc, full
+bank only when almost off the route".)
+
+`ComputeBankTarget()`'s feed-forward branch used only `turnBankDeg` plus a
++/-4 deg track-error term.  Dropping the cross-track term there was correct
+(it used to roll the wings back mid-turn), but it left the planned arc open
+loop: when the aircraft fell outside the circle (AFDS lag, wind, entry offset)
+nothing tightened the turn, so the radial error accumulated until the arc
+geometry was abandoned and the normal controller suddenly applied full bank.
+
+Changes:
+- `LnavResult` exposes `turnRadialErrNm` (distance from the planned fly-by
+  centre minus its radius, + = outside), set only inside the fly-by arc block.
+  RF arcs stay at 0 and are unaffected.
+- New `ArcRadialBankCorrectionDeg()` feeds that error back into the bank on the
+  arc.  Its sign follows the turn direction, so it can only tighten or loosen
+  that turn, never roll the wings back against it.  Deadband 0.1 NM, capped.
+- New config keys `lnav_bank_arc_radial_gain` (8 deg/NM, **0 disables**) and
+  `lnav_bank_arc_radial_max_deg` (8).  Setting the gain to 0 restores 1.2.48
+  behaviour exactly, so the change is fully reversible without rebuilding.
+- 6 new unit checks for the helper.
+
+Regression: 369 checks, 0 failures (6 suites), `ctest` 6/6.  The bank
+controller itself lives in `plugin.cpp` and has no unit coverage; verify in
+flight.
+
+## 1.2.48+bank20 — 2026-11-29
+
+Fine-tune the high-speed fly-by bank: `lnav_turn_bank_high_deg` **22 -> 20**
+(the 1.2.47 value was slightly too aggressive).  Synchronised across
+`src/config.h`, `src/guidance.h` (`kFlyByBankHighDeg`), the shipped default
+config, `docs/CONFIG.md`, `README.md`, `docs/HANDOFF_DEEPSEEK_HARNESS.md` and
+the live `Output/preferences/757LVNAVPlus.cfg`.
+
+At TAS 282 kt on the 90.3 deg ZSHC HC307 turn, with
+`lnav_turn_lead_factor=1.4`:
+
+| bank | radius | lead | arc length | 90 deg time |
+|---|---|---|---|---|
+| 18° | 4.99 NM | 5.01 NM | 7.87 NM | ~72 s |
+| **20°** | **4.46 NM** | **4.48 NM** | **7.02 NM** | **~64 s** |
+| 22° | 4.02 NM | 4.04 NM | 6.33 NM | ~58 s |
+
+Low-speed `17°`, the 180/260 kt interpolation, the tangent roll-out and
+`lnav_bank_max_deg=25` are unchanged.  No guidance logic changed; the
+parameterised geometry tests (added in 1.2.47) cover this value as well.
+
+Regression: 363 checks, 0 failures (6 suites), `ctest` 6/6.
+
+## 1.2.47+bank22 — 2026-11-29
+
+Default fly-by bank schedule raised at high speed:
+`lnav_turn_bank_high_deg` **18 -> 22** (in `src/config.h`, the shipped default
+config, and the live `Output/preferences/757LVNAVPlus.cfg`).  Low-speed value
+`lnav_turn_bank_deg=17` and the 180/260 kt interpolation are unchanged, and
+`lnav_turn_lead_factor` stays 1.4.
+
+At TAS 282 kt on the ZSHC SUPA8D 90 deg HC307 turn this changes the scheduled
+arc from 4.99 NM radius / 5.01 NM lead / ~72 s to **4.02 NM / 4.04 NM / ~58 s**.
+The arc still rolls out tangent to the outbound leg; only the geometry changes.
+`lnav_bank_max_deg=25` remains the hard limit used after a leg change.
+
+Do not set this above the bank the AFDS actually holds in LNAV: a lead that is
+too short makes the aircraft cut inside the new course and overshoot the corner.
+
+Also in this build:
+- `src/guidance.h` `kFlyByBankHighDeg` follows the new default (22).
+- Three geometry assertions in `tests/guidance_tests.cpp` no longer hard-code
+  18 deg: they now use `flyByBankDeg(cfg, 400)` / `kFlyByBankHighDeg` /
+  a relative "shallower than scheduled bank" comparison, so the suite stays
+  valid when this value is tuned again.
+- `docs/CONFIG.md`, `README.md` and `docs/HANDOFF_DEEPSEEK_HARNESS.md` updated.
+
+Regression: 363 checks, 0 failures (6 suites), `ctest` 6/6.
+
+## 1.2.46+arcfull — 2026-11-29
+
+Fly-by arc completion fix (live: ZSHC SUPA8D RW25, 06:35 — the aircraft looked
+under-banked at HC307, rolling only 17 deg while the ND showed a 62 deg course
+correction, then abruptly going to 24 deg bank and overshooting).
+
+The bank was **not** the fault.  With `lnav_turn_bank_high_deg=18` at TAS 282 kt
+and `lnav_turn_lead_factor=1.4`, the scheduled fly-by radius is 4.99 NM, the
+turn starts 5.01 NM before the fix, the 90.3 deg arc is 7.87 NM long and takes
+~72 s at 1.26 deg/s.  The live trace matches exactly: `tan=5.5`, `rem=0.5`
+when `arc=49.2` — the aircraft is above the fix at *half* sweep, which is where
+a 90 deg fly-by is supposed to be.  `bankCmd=-17.1` is the planned bank.
+
+What broke the turn was sequencing: `CDU active from page 1: 1 (HC307) -> 2
+(HC306)` fired at `rem=0.5`, `dist=1.2`.  `ActiveFixReached()` still had the
+1.2.44 "within 1.5 NM of the fix" release, which cannot distinguish an aircraft
+that has passed a fix from one that is merely close to it in the middle of an
+arc.  Guidance was handed the outbound leg at 49 of 90 deg, `base` jumped
+159.0 -> 68.7 and `bankCmd` -17.1 -> -24.4; the remaining 45 deg was flown as
+a max-bank intercept with a 0.75 NM overshoot.
+
+Changes (`cdu_reader.cpp` only; guidance and its RF block untouched):
+
+1. Remove the `d < 1.5 NM && alongIn > 0` release.
+2. Sequence onto the next leg only when rolled out: `alongOut > 3.0 NM` and
+   lateral error `< 0.5 NM` from the outbound track.
+3. Add a hard escape (`d > 6 NM && alongOut > 1.0 NM`) so wind, bank lag or a
+   wider-than-planned arc can never pin the index.
+
+Recomputed with the real ZSHC/ZSPD coordinates and the actual scheduled radius:
+held 12/8/5/3 NM before the fix and through 50% of the arc, released at 75-100%
+sweep; an overshoot releases within 2 NM.
+
+Regression: 363 checks, 0 failures (6 suites), `ctest` 6/6.  `cdu_reader.cpp`
+is still not covered by any test target.
+
+## 1.2.45+synthfix — 2026-11-29
+
+Departure drift fix (live: ZSHC SUPA8D RW25, 06:22 — right after liftoff the
+ND showed the magenta route bending off to the left while the aircraft tracked
+249 deg; the plugin reported `xtk=-0.06`, i.e. on its own centreline).
+
+The active index was pinned to the FF757 pseudo-fix `(500)` for 149 consecutive
+polls: `CDU active sync held (fix ahead): 1 ((500)) stays, anchor wanted 2
+(HC604)`.  Servo stayed at `src=ROUTE base=249.0 tz=0 tan=0 rem=0` for the
+whole climb while the real `(500)->HC604` leg is 234.2 — no turn anticipation
+and no correction, because guidance was measuring cross-track against the
+wrong (synthetic) leg.
+
+`(500)`, `D323P`, `D331W` and similar entries are not navdata fixes.  In pass 2
+of `buildSnapshot()` their coordinates are re-projected from the CDU's
+remaining distance on every rebuild, so they move with the aircraft and no
+chord/radial test can ever report "passed".  Guidance also disables turn
+anticipation when the active leg ends on a parenthesised pseudo-fix.
+
+Changes (all outside the RF/guidance blocks):
+
+1. `RouteWaypoint` gains `synthetic`; `buildSnapshot()` sets it when a fix is
+   synthesised from a CDU course/distance, and clears it for navdata fixes and
+   for `(INTC)` intercepts rebuilt as fixed geometry from CIFP.
+2. Pass 1 no longer lets `resize()` carry a stale `posValid`/coordinates into
+   the next rebuild for unresolved idents — that stale flag could suppress the
+   pass-2 synthesis entirely.
+3. `ActiveFixReached()` releases immediately on a synthetic fix, so the FMS can
+   sequence onto the next real fix (HC604) and turn anticipation engages.
+
+Regression: 363 checks, 0 failures (6 suites), `ctest` 6/6.  `cdu_reader.cpp`
+is still not covered by any test target; verified by the live trace and the next
+flight.
+
+## 1.2.44+flybyhold — 2026-11-29
+
+Corner-anticipation fix (live: ZSHC SUPA8D RW25, 06:10 — at HC307 the 90 deg
+turn started only 1.3 NM before the fix, was cut at 44 deg, and the aircraft
+finished it with a 24.7 deg bank and a 6.8 deg overshoot).
+
+The 1.2.43 `ActiveFixReached()` guard had two failure modes, both visible in
+that trace:
+
+1. **No inbound leg -> permanent hold.** `wpt[0]` is the dynamically
+   re-synthesised `DER25` reference (its coordinates are rebuilt from
+   `AirnavDis` on every snapshot).  Its leg is a single-point leg with
+   `firstWpt == lastWpt`, so there is no inbound course to project onto, and
+   the guard returned false forever: 307 consecutive
+   `CDU active sync held (fix ahead): 0 (DER25) stays, anchor wanted 2 (HC604)`
+   while the aircraft flew the entire departure.  Servo showed `tz=0 tan=0
+   arc=0` for the whole HC604 leg — no turn anticipation at all.  A fix with
+   no inbound leg now releases immediately; there is no corner to protect on
+   it.
+
+2. **`d < 1.5 NM` released in the middle of a fly-by arc.** On a 90 deg arc
+   the aircraft passes within a NM of the fix at about half sweep while still
+   ~45 deg short of the outbound course.  Releasing there hands guidance the
+   next leg and cuts the arc in half (live trace: `rem=1.3/0.9/0.5`,
+   `arc=37.6/40.8/44.2`, then `base` jumped 159.0 -> 68.7).  A plain
+   `WaypointBehind()` (outbound chord) is no better: at HC307 that projection
+   turns positive a quarter of the way through a left turn.
+
+The guard now releases only when the aircraft has actually gone through the
+corner: past the **inbound** perpendicular (the deadlock escape, valid at any
+turn angle), or rolled out on the outbound leg — past its perpendicular *and*
+laterally within 0.5 NM of it.  RF legs still use their swept-radial progress.
+Recomputed with real ZSHC/ZSPD coordinates: held from 12 NM before the fix and
+through the first half of the arc, released at ~75% sweep; an overshoot
+releases within 2 NM past the fix.
+
+Regression: 363 checks, 0 failures (6 suites), `ctest` 6/6.  `cdu_reader.cpp`
+is still not covered by any test target; this fix is verified by the live
+trace, the geometric recomputation and the next flight.
+
+## 1.2.43+cornerhold — 2026-11-28
+
+Corner overshoot fix (live: ZSHC SUPA8D RW25 — the aircraft flew through both
+HC604 and HC307 instead of flying their fly-by arcs).
+
+Two independent causes, both in `cdu_reader.cpp`; the RF/guidance code is
+untouched.
+
+1. **The 1.2.42 fix-ahead hold could deadlock.** `ActiveFixReached()` returned
+   `false` unconditionally as soon as a next waypoint existed, so its own
+   "within 1.5 NM" release was unreachable.  `WaypointBehind()` uses the
+   *outbound* chord; at a ~90 deg corner (HC604 -> HC307 153 deg,
+   HC307 -> HC306 63 deg) that chord is almost perpendicular to the inbound
+   track, so the projection stays near zero both on approach and after the fix
+   is overflown.  The live log ends with 60+ consecutive
+   `CDU active sync held (fix ahead): 1 (HC307) stays` while `base` stays at
+   159.0 and the fly-by arc has only reached 38 of the required 90 deg — the
+   index would never sequence again.  The hold now also releases when the
+   aircraft is on top of the fix, or past it along the *inbound* course.
+   Verified against real ZSHC/ZSPD coordinates: still held from 12 NM before
+   the fix (so turn anticipation is preserved), released once through it.
+
+2. **A LEGS rescan could skip a corner without moving the numeric index.**
+   The FMS drops the fix it has just overflown, so after a rescan the same
+   index names the *next* fix.  Live trace at HC604: `tz=1 tan=3.2` with the
+   fly-by arc already armed, then a `CDU scan` and `base` jumps 234.1 -> 158.9,
+   `tz=0 tan=0 arc=0 corr=+45` — the arc is replaced by a 45 deg intercept.
+   `buildSnapshot()` now remembers the pre-rebuild active **ident** (handed
+   over from `finishScan()`, which knows the pre-rescan one) and refuses to
+   activate a later fix while the old one has not been reached.  New log lines:
+   `CDU advance held (fix ahead):` and `CDU advance: <fix> dropped from LEGS`.
+
+Regression: 363 checks, 0 failures (6 suites), `ctest` 6/6.  `cdu_reader.cpp`
+is still not covered by any test target; these two fixes are verified by the
+live trace, the geometric recomputation above, and the next flight.
+
+## 1.2.42+turnhold — 2026-11-28
+
+Turn-anticipation sequencing fix (live: ZSPD HSN SID — the aircraft turned only
+after passing NINAS even with `lnav_turn_lead_factor = 1.4`; the ND showed a
+30-44 deg intercept onto NINAS -> LASAN instead of the fly-by arc).
+
+The FMS advances its TO waypoint at the **turn initiation point**, which sits
+`R*tan(delta/2)` before the fix — 8-13 NM at FL330.  Live trace:
+`CDU active sync: 2 (NINAS) -> 3 (LASAN) airnavDist=16.78` while NINAS -> LASAN
+is only 9 NM, i.e. the index moved 11.8 NM before NINAS.  From that moment the
+active leg was LASAN -> BOLEX (`base=96.5`), guidance had no `next` leg at the
+corner (`turn=0 tan=0.0`), and it homed onto the outbound course with a 30-44 deg
+intercept: the stage had already armed the fly-by (`tan=12.5 tz=1`) and it was
+thrown away.
+
+- `cdu_reader.cpp`: new `ActiveFixReached()` guard.  The active index may only
+  advance when the fix it would leave behind has actually been reached — behind
+  the outbound perpendicular (`WaypointBehind`, arc-aware), or, when there is no
+  outbound leg to test against, past the fix along the inbound course.  Applied
+  to both sequencing sources: the `AirnavDis` anchor
+  (`CDU active sync held (fix ahead):`) and the LEGS page poll
+  (`CDU active from page 1 held (fix ahead):`).
+- The held paths keep the page authority pinned to the leg being flown, so the
+  geometric fallback cannot take over and undo the hold.
+- Verified against the live geometry (real ZSPD coordinates): at the logged
+  position the guard holds (11.8 NM before NINAS, outbound projection -3.46 NM),
+  and it releases once the aircraft is past the outbound perpendicular, i.e. at
+  the end of the fly-by arc.
+
+## 1.2.41+turnlead — 2026-11-28
+
+Fly-by turn lead default (the 1.2.40 package shipped `lnav_turn_lead_factor = 1.0`).
+
+- `lnav_turn_lead_factor` default 1.0 -> 1.4. The factor now scales the fly-by
+  arc radius rather than only shifting the turn start: 1.0 is a steady arc at the
+  scheduled fly-by bank, tangent to both legs; 1.4 flies a wider, shallower arc
+  that begins earlier but still rolls out tangent (no built-in cross-track and no
+  post-turn over-correction). Existing `Output/preferences/757LVNAVPlus.cfg`
+  files keep their stored value; delete that file to pick up the new default.
+- `docs/CONFIG.md` describes the scaling behaviour instead of "1.0 = tangent".
+- `tests/guidance_tests.cpp`: the geometry cases pin `lnavTurnLeadFactor = 1.0`
+  (they assert the natural arc), plus a new block covering the scaled radius —
+  no turn before its own tangent point, arc started just after it, steady bank
+  shallower than the 18 deg fly-by bank, and a tangent roll-out on the outbound
+  course.
+
+## 1.2.40+rftrack — 2026-11-28
+
+RF arc sequencing fix (live: ZULS DEP28L 28R — between LS602 and LS608 the
+guidance source dropped from `RF ARC` to `ROUTE` and the ND showed a straight
+segment instead of the R2.70 arcs).
+
+The active waypoint could be sequenced **over** an RF arc that had not been
+flown.  Two consecutive CIFP legs share one circle (LS602 -> LS606, R2.70,
+95.7 deg and LS606 -> LS608, R2.70, 130.1 deg around LS016), and the FF757
+sequences straight legs, so its LEGS page / `rteData/actWpt` named a fix one arc
+ahead.  Live trace: page 1 gave 1 (LS602) -> 2 (LS606), the index then reached 3
+(LS608), and guidance could not capture the leg-3 arc (the aircraft was still
+95.6 deg before its entry radial), so it armed the RF lead-in and flew the
+LS602 -> LS606 **chord**.
+
+- `cdu_reader.cpp`: new `ClampAdvancePastRfArcs()`.  Advancing the active index
+  from A to B completes legs [A, B); if one of them is an RF arc whose exit
+  radial has not been reached, the advance stops on that arc instead of skipping
+  it.  Applied to all three sequencing sources: the LEGS page poll
+  (`CDU active from page 1 held on arc:`), the AirnavDis anchor
+  (`CDU active sync held on arc:`) and the in-snapshot anchor fallback
+  (`CDU advance held on arc:`), the last one re-checked after `AnnotateRfArcs`
+  because that fallback runs before the legs are built.
+
+## 1.2.39+leadmerge — 2026-11-28
+
+CIFP merge fix (live: ZULS — LNAV flew a circle right after takeoff and the ND
+appeared to skip the departure arcs; the active leg was LS610 -> LS420 while the
+aircraft was still turning at LS602).
+
+- `ProcedureRouteBuilder::merge` keeps the FMS fixes that sit between the start
+  of the route and the CIFP join.  The departure detector often matches only the
+  enroute transition of a SID (ZULS `DEP28L DUM27` starts at LS610) while the
+  aircraft still has to fly the runway transition (`LS600 -> LS602 -> LS606 ->
+  LS608`); starting the merged route at the first *common* fix dropped those
+  legs, which put the active leg ~5 NM ahead and made LNAV chase it in a circle.
+- Runway references (`RW28L`, and the bare `28R` / `10L` form the FF757 cache
+  uses) are skipped when building that lead-in: they are not steerable fixes.
+- The merged route is re-annotated against the airport RF table, so the lead-in
+  and the enroute tail get their CIFP arc geometry even when the selected record
+  does not contain them (`LS602 -> LS606 -> LS608` at R2.70).
+- New regression cases in `tests/procedure_route_tests.cpp` cover the lead-in,
+  the null-leg fallback and the active-index mapping.
+
+## 1.2.38+legseq — 2026-11-28
+
+Active-leg sequencing fix (live: ZULS DEP28R RW28R — the departure's CIFP RF
+arcs LS803->LS602->...->LS610 were never flown; the ND drew a plain fly-by turn
+instead of the R2.7 arc).  Parsing and guidance were verified correct offline;
+what broke was which leg was active.
+
+- The Airnav distance/bearing anchor no longer rewinds the active leg.  On the
+  runway the threshold reference at index 0 (`RW10L`) matched `AirnavDis` as
+  well as the real active fix, so the index was dragged `3 (LS606) -> 0` about
+  300 times while LEGS page 1 pushed it back `0 -> 3` just as often.  A rewind
+  is now allowed at most one leg, and only when the aircraft has not already
+  flown past the waypoint it would rewind to.
+- A LEGS page 1 read may advance the active leg by at most one leg per poll.
+  The page lists the whole departure, so a single read used to name a fix three
+  legs down the route while the aircraft was still on the runway.
+- `ProcedureRouteBuilder::merge` no longer falls back to leg 0 when the FMS
+  active fix is not part of the procedure prefix (a runway/airport reference).
+  Leg 0 is the single-point leg whose `firstWpt == lastWpt`, so guidance stayed
+  on `ROUTE/SYNTH` and every CIFP RF arc on the departure was skipped; the
+  merged route now starts on the first real leg.
+- New log lines for the next session: `CDU active sync rejected:` and
+  `CDU active from page 1 clamped:`.
+
+## 1.2.37+seqfix — 2026-11-28
+
+Route sequencing / RF re-fly fix (live: ZULS DEP28L DUM28 right after takeoff
+the ND drew a near-full circle and the aircraft turned back).
+
+- `buildSnapshot` no longer lets the Airnav distance match teleport the active
+  leg.  A fix that merely happened to sit at the right distance ahead could pull
+  the index from 0 to 7 in one scan; the index may now only advance over
+  waypoints the aircraft has actually flown past, with a hard cap of six legs.
+- The CDU LEGS page can no longer rewind the active leg across an RF arc.  The
+  FF757 sequences on its own CDI, which never settles on an arc this plugin is
+  flying, so page 1 kept showing the arc exit (`LS819 -> LS614`) while the
+  aircraft was already on the next leg; guidance then re-flew a completed arc
+  and turned the aircraft around.
+- `WaypointBehind` is arc-aware: on an RF leg it uses the arc's radial progress
+  instead of the chord projection, which always reports "before the exit" while
+  the aircraft is on the circle.
+- An RF arc this plugin has already flown to its end is never re-captured, and
+  no lead-in is armed for it.
+
 ## 1.2.36+vnav-profile+lnav-turn+cifp-nav+rnav1-bank — 2026-11-12
 
 RNAV1 direct-bank lateral mode.  Bilingual release notes:

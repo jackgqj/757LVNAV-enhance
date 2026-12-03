@@ -529,20 +529,53 @@ void RouteReader::applyCifpProcedure(double lat, double lon, bool enabled,
         return;
     }
 
+    // The merged route carries CIFP geometry only for the legs the selected
+    // record itself contains.  The FMS lead-in and the enroute tail come from
+    // rteData, which has no arc information, so annotate them from the airport's
+    // RF table by fix pair (live ZULS 28R: the LS602 -> LS606 -> LS608 arcs live
+    // in the runway transition, not in the "DUM27" record the detector matched).
+    cdu_.annotateRfArcs(merged);
+
     route_ = merged;
     mergedRoute_ = merged;
     hasMergedRoute_ = true;
     cifpAssisted_ = true;
     cifpApplied_ = true;
     report_ = (hasRouteDatarefs() ? "rteData" : "CDU LEGS") + std::string(" + CIFP");
+    // A common SID has no transition; do not print an empty " , ".
+    const std::string procLabel =
+        selection.transition.empty()
+            ? selection.ident
+            : selection.ident + " " + selection.transition;
     char note[160];
-    std::snprintf(note, sizeof(note), "%s %s, %d/%zu fixes, %d RF",
-                  selection.ident.c_str(), selection.transition.c_str(),
+    std::snprintf(note, sizeof(note), "%s, %d/%zu fixes, %d RF",
+                  procLabel.c_str(),
                   stats.resolved, procRoute.wpts.size(), stats.rfCenters);
     cifpNote_ = note;
     if (lastCifpLog_ != cifpNote_) {
         Logf("CIFP procedure: %s", cifpNote_.c_str());
         lastCifpLog_ = cifpNote_;
+        // One line naming every arc that survived the merge.  A "route shows
+        // straight legs" report is either an arc that was never built (absent
+        // here) or a display/fly-by problem downstream, and this log decides
+        // which without another round trip.
+        std::string arcs;
+        int shown = 0;
+        for (size_t li = 1; li < merged.legs.size() && shown < 10; ++li) {
+            const RouteLeg& leg = merged.legs[li];
+            if (!leg.rfArc) continue;
+            const RouteWaypoint* ex = merged.waypoint(leg.lastWpt);
+            char item[96];
+            std::snprintf(item, sizeof(item), "%sleg%zu %s->%s R%.2f %c %.0f",
+                          shown ? " | " : "", li,
+                          leg.rfEntryId.empty() ? "?" : leg.rfEntryId.c_str(),
+                          (ex && !ex->id.empty()) ? ex->id.c_str() : "?",
+                          leg.rfRadiusNm, leg.rfTurn > 0 ? 'R' : 'L',
+                          leg.rfTotalSweptDeg);
+            arcs += item;
+            ++shown;
+        }
+        Logf("CIFP RF legs: %s", arcs.empty() ? "none in merged route" : arcs.c_str());
     }
 }
 

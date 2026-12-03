@@ -138,6 +138,21 @@ private:
     double lastScan_ = -1000.0;
     double lastAirnavDis_ = 0.0;
     bool haveAirnavDis_ = false;
+    // Dedupe for the "page 1 asked for a fix several legs ahead" clamp, which
+    // would otherwise log on every 0.5 s page poll.
+    int lastClampPage_ = -1;
+    int lastClampTarget_ = -1;
+    // Dedupe for the rescan/renumber hold: the same corner should not be
+    // reported on every page poll while the aircraft is still flying its arc.
+    std::string lastAdvanceHoldId_;
+    std::string lastAdvanceHoldTarget_;
+    // Dedupe for the Airnav anchor hold: logged once per (fix, target) pair.
+    std::string lastSyncHoldId_;
+    std::string lastSyncHoldTarget_;
+    // Ident of the fix that was active *before* the last LEGS rescan.  The
+    // rescan renumbers the cache, so buildSnapshot() needs the ident rather
+    // than the old numeric index to detect that a corner was skipped.
+    std::string pendingPrevActiveId_;
     int lastReadBytes_ = -1;   // bytes returned by the last CDU display read
     int lastReadTotal_ = 0;    // expected bytes for that display
     std::string lastError_;

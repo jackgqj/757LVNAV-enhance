@@ -2,6 +2,7 @@
 
 #include "geo.h"
 #include "log.h"
+#include "sequencing.h"
 
 #include <algorithm>
 #include <cctype>
@@ -85,21 +86,9 @@ std::string PageSignature(const CduPage& page) {
     return s;
 }
 
-// True when the aircraft has already passed a waypoint along its outbound
-// leg.  Used to tell a genuinely stale CDU page from a page that is merely
-// lagging behind the geometric sequencing.
-bool WaypointBehind(const RouteSnapshot& route, int idx, double lat, double lon) {
-    const RouteWaypoint* cur = route.waypoint(idx);
-    const RouteWaypoint* nxt = route.waypoint(idx + 1);
-    if (!cur || !nxt || !cur->posValid || !nxt->posValid) return false;
-    const double crs = bearingTrue(cur->lat, cur->lon, nxt->lat, nxt->lon);
-    const double midLatRad = deg2rad((lat + cur->lat) * 0.5);
-    const double northNm = (lat - cur->lat) * 60.0;
-    const double eastNm = (lon - cur->lon) * 60.0 * std::cos(midLatRad);
-    const double alongNm =
-        northNm * std::cos(deg2rad(crs)) + eastNm * std::sin(deg2rad(crs));
-    return std::isfinite(alongNm) && alongNm > 0.3;
-}
+// Active-index gating (WaypointBehind / ActiveFixReached /
+// ClampAdvancePastRfArcs / RescanKeepIndex) lives in sequencing.h so it can
+// be unit-tested without XPLM.
 
 // FF757 program-generated pseudo entries are written in parentheses:
 //   (500)/(520)  origin/destination placeholders
@@ -504,6 +493,72 @@ bool CduRouteReader::syncActiveFromAirnav(double airnavDistanceNm, double bearin
         best = chosen;
     }
 
+    // The airnav anchor may not rewind the route.  Live ZULS 28R, 2026-11-28:
+    // while the aircraft sat on the runway the threshold reference at index 0
+    // (RW10L) matched AirnavDis as well as the real active fix did, so this
+    // anchor dragged the index 3 (LS606) -> 0 about 300 times while LEGS page 1
+    // pushed it back 0 -> 3 just as often.  The merged route kept activeLeg = 0
+    // (the single-point leg), guidance stayed on ROUTE/SYNTH and none of the
+    // CIFP RF arcs on the departure ever engaged.  A rewind is now allowed at
+    // most one leg, and only when the aircraft has *not* already flown past the
+    // waypoint it would rewind to; anything else has to come from the CDU page.
+    if (best < activeIndex_) {
+        const int back = activeIndex_ - best;
+        const bool passed = WaypointBehind(route_, best, lat, lon);
+        if (back > 1 || passed) {
+            Logf("CDU active sync rejected: %d (%s) -> %d (%s) back=%d passed=%d",
+                 activeIndex_,
+                 (activeIndex_ >= 0 && activeIndex_ < count)
+                     ? route_.wpts[static_cast<size_t>(activeIndex_)].id.c_str()
+                     : "-",
+                 best, route_.wpts[static_cast<size_t>(best)].id.c_str(),
+                 back, passed ? 1 : 0);
+            return true;
+        }
+    } else if (best > activeIndex_) {
+        // Never abandon a corner early.  The FF757 sequences at the turn
+        // initiation point, so AirnavDis can name a fix one leg ahead while the
+        // aircraft is still several miles before the fix it has to turn at;
+        // following that killed the fly-by arc (ZSPD NINAS -> LASAN above).
+        if (!ActiveFixReached(route_, activeIndex_, lat, lon)) {
+            // Reported once per (fix, target) pair: the airnav poll runs every
+            // 0.5 s and a 90 deg arc is held for a minute, which used to log
+            // 400+ identical lines per departure (~15% of the log file).
+            const char* holdId =
+                (activeIndex_ >= 0 && activeIndex_ < count)
+                    ? route_.wpts[static_cast<size_t>(activeIndex_)].id.c_str()
+                    : "-";
+            const std::string& holdTarget =
+                route_.wpts[static_cast<size_t>(best)].id;
+            if (lastSyncHoldId_ != holdId || lastSyncHoldTarget_ != holdTarget) {
+                Logf("CDU active sync held (fix ahead): %d (%s) stays, anchor wanted %d (%s) airnavDist=%.2f",
+                     activeIndex_,
+                     holdId, best, holdTarget.c_str(), airnavDistanceNm);
+                lastSyncHoldId_ = holdId;
+                lastSyncHoldTarget_ = holdTarget;
+            }
+            return true;
+        }
+        lastSyncHoldId_.clear();
+        lastSyncHoldTarget_.clear();
+        // The anchor must not sequence past an RF arc the aircraft has not
+        // flown yet.  AirnavDis points at the FF757's active fix, and the FF757
+        // sequences straight legs, so on a chain of arcs it can name a fix one
+        // arc ahead while the current arc is still being turned.
+        const int allowed =
+            ClampAdvancePastRfArcs(route_, activeIndex_, best, lat, lon);
+        if (allowed != best) {
+            Logf("CDU active sync held on arc: %d (%s) -> %d (%s), anchor wanted %d (%s)",
+                 activeIndex_,
+                 (activeIndex_ >= 0 && activeIndex_ < count)
+                     ? route_.wpts[static_cast<size_t>(activeIndex_)].id.c_str()
+                     : "-",
+                 allowed, route_.wpts[static_cast<size_t>(allowed)].id.c_str(),
+                 best, route_.wpts[static_cast<size_t>(best)].id.c_str());
+            best = allowed;
+        }
+    }
+
     if (best != activeIndex_) {
         Logf("CDU active sync: %d (%s) -> %d (%s) airnavDist=%.2f brg=%.1f dDiff=%.2f bDiff=%.1f",
              activeIndex_,
@@ -769,9 +824,10 @@ void CduRouteReader::finishScan(double elapsed) {
         }
         // Waypoint to keep active across the rescan.  A rescan used to reset
         // activeIndex_ to 0 every time, which restarted the page-1/geometry
-        // tug-of-war around the ZULS pseudo-fixes.  While the LEGS page is
-        // authoritative, keep the waypoint that page 1 is showing; otherwise
-        // keep the current one by ident.
+        // tug-of-war around the ZULS pseudo-fixes.  Page 1 may pull the
+        // kept index forward but never back (see RescanKeepIndex): the page
+        // value goes stale while the scan pages through the CDU, and the
+        // Airnav anchor keeps advancing meanwhile.
         std::string keepActiveId;
         // The FF757 LEGS page usually starts at the active waypoint, so a
         // rescan mid-route drops the fix behind it.  Keep the previously
@@ -785,11 +841,9 @@ void CduRouteReader::finishScan(double elapsed) {
             if (oldActive >= static_cast<int>(cache_.legs.size())) {
                 oldActive = static_cast<int>(cache_.legs.size()) - 1;
             }
-            int keepIdx = oldActive;
-            if (screenActiveFresh() && screenActiveIndex_ >= 0 &&
-                screenActiveIndex_ < static_cast<int>(cache_.legs.size())) {
-                keepIdx = screenActiveIndex_;
-            }
+            int keepIdx = RescanKeepIndex(oldActive, screenActiveIndex_,
+                                          screenActiveFresh(),
+                                          static_cast<int>(cache_.legs.size()));
             keepActiveId = cache_.legs[static_cast<size_t>(keepIdx)].id;
 
             const std::string& newFirst = merged.legs.front().id;
@@ -844,6 +898,10 @@ void CduRouteReader::finishScan(double elapsed) {
             }
             if (match >= 0) activeIndex_ = match;
         }
+        // Hand the pre-rescan active ident to buildSnapshot().  The numeric
+        // index has just been remapped onto the new cache, so only the ident
+        // can tell whether this rescan skipped a corner that is still ahead.
+        pendingPrevActiveId_ = keepActiveId;
         buildSnapshot();
         if (route_.valid) {
             lastError_.clear();
@@ -995,6 +1053,8 @@ void CduRouteReader::updateActiveFromScreen(const CduPage& page, double elapsed)
     // behind, starting behind it means the geometric sequencing fallback ran
     // too far.  Previously a match behind the index was ignored, so an
     // over-advance could stick until the FMS happened to sequence again.
+    // Both directions are limited to one leg per poll (see the clamp below and
+    // the RF/rewind guard further down); the geometric sequencing owns the rest.
     int match = -1;
     int bestDelta = 1 << 30;
     for (int i = 0; i < static_cast<int>(cache_.legs.size()); ++i) {
@@ -1009,12 +1069,107 @@ void CduRouteReader::updateActiveFromScreen(const CduPage& page, double elapsed)
         scanRequested_ = true;
         return;
     }
+    // The page is authoritative one leg at a time.  A LEGS page lists the whole
+    // departure, so a single misread (or a page built before the aircraft moved)
+    // used to pull the index several legs forward in one step: live ZULS 28R the
+    // aircraft was still on the runway while page 1 named LS606 three legs down
+    // the route.  Anything beyond one leg is left to the geometric sequencing
+    // and to the airnav anchor, which both advance when the aircraft really gets
+    // there.
+    if (activeIndex_ >= 0 && match > activeIndex_ + 1) {
+        const int pageIdx = match;
+        match = activeIndex_ + 1;
+        if (lastClampPage_ != pageIdx || lastClampTarget_ != match) {
+            Logf("CDU active from page 1 clamped: %d (%s) -> %d (%s), page 1 showed %d (%s)",
+                 activeIndex_,
+                 (activeIndex_ < static_cast<int>(cache_.legs.size()))
+                     ? cache_.legs[static_cast<size_t>(activeIndex_)].id.c_str()
+                     : "-",
+                 match, cache_.legs[static_cast<size_t>(match)].id.c_str(),
+                 pageIdx, cache_.legs[static_cast<size_t>(pageIdx)].id.c_str());
+            lastClampPage_ = pageIdx;
+            lastClampTarget_ = match;
+        }
+    }
+    // Do not abandon a corner early either.  The FMS names the next leg as the
+    // TO waypoint at the turn initiation point (8-13 NM before the fix at
+    // FL330), so acting on the page there replaces the fly-by arc with a
+    // homing intercept onto the outbound course and the turn looks like it
+    // starts after the fix (live ZSPD HSN, NINAS -> LASAN, 2026-11-28).
+    if (activeIndex_ >= 0 && match > activeIndex_) {
+        double hLat = 0.0;
+        double hLon = 0.0;
+        readAircraftPosition(hLat, hLon);
+        if (ValidLatLon(hLat, hLon) &&
+            !ActiveFixReached(route_, activeIndex_, hLat, hLon)) {
+            if (screenActiveIndex_ != activeIndex_) {
+                Logf("CDU active from page 1 held (fix ahead): %d (%s) stays, page 1 showed %d (%s)",
+                     activeIndex_,
+                     (activeIndex_ < static_cast<int>(cache_.legs.size()))
+                         ? cache_.legs[static_cast<size_t>(activeIndex_)].id.c_str()
+                         : "-",
+                     match,
+                     (match < static_cast<int>(cache_.legs.size()))
+                         ? cache_.legs[static_cast<size_t>(match)].id.c_str()
+                         : "-");
+            }
+            // Keep page authority pinned to the leg being flown so the
+            // geometric fallback does not take over while the hold is active.
+            screenActiveIndex_ = activeIndex_;
+            screenActiveAt_ = elapsed;
+            return;
+        }
+    }
+    // Even a one-leg advance must not step over an RF arc that has not been
+    // flown: the arc is the path, so skipping it flies the chord between its
+    // endpoints (live ZULS DEP28L 28R, 2026-11-28: page 1 named LS608 while the
+    // R2.70 / 96 deg LS602 -> LS606 arc was still ahead, and the aircraft flew
+    // LS602 -> LS606 straight).
+    if (activeIndex_ >= 0 && match > activeIndex_) {
+        double gLat = 0.0;
+        double gLon = 0.0;
+        readAircraftPosition(gLat, gLon);
+        const int allowed =
+            ClampAdvancePastRfArcs(route_, activeIndex_, match, gLat, gLon);
+        if (allowed != match) {
+            Logf("CDU active from page 1 held on arc: %d (%s) -> %d (%s), page 1 showed %d (%s)",
+                 activeIndex_,
+                 (activeIndex_ < static_cast<int>(cache_.legs.size()))
+                     ? cache_.legs[static_cast<size_t>(activeIndex_)].id.c_str()
+                     : "-",
+                 allowed, cache_.legs[static_cast<size_t>(allowed)].id.c_str(),
+                 match, cache_.legs[static_cast<size_t>(match)].id.c_str());
+            match = allowed;
+        }
+    }
     // A page that still shows a waypoint the aircraft has already passed is
     // lagging the FMS sequencing (live 1.2.24: page 1 kept showing LXA while
     // the aircraft was 10+ NM past it, and every poll pulled the index back
     // from DM).  Do not rewind onto it; let the geometric sequencing own the
     // index until the page catches up.
     if (match < activeIndex_) {
+        // Never rewind across an RF arc.  The FF757 sequences on its own CDI,
+        // which never settles on an arc this plugin is flying, so page 1 keeps
+        // showing the arc exit after the aircraft is already on the next leg.
+        // Acting on that pulled the active leg back onto an arc that had been
+        // flown; guidance then turned the aircraft around and re-flew the whole
+        // circle (ZULS DEP28L DUM28: LS819 -> LS614, 2026-11-28).
+        bool crossesRfArc = false;
+        for (int i = match + 1; i <= activeIndex_; ++i) {
+            const RouteLeg* l = route_.leg(i);
+            if (l && l->rfArc) {
+                crossesRfArc = true;
+                break;
+            }
+        }
+        if (crossesRfArc) {
+            // Keep page authority alive but pinned to where we actually are,
+            // so the next rescan does not renumber the route underneath us.
+            screenActiveIndex_ = activeIndex_;
+            screenActiveAt_ = elapsed;
+            return;
+        }
+
         double lat = 0.0;
         double lon = 0.0;
         readAircraftPosition(lat, lon);
@@ -1042,12 +1197,29 @@ void CduRouteReader::updateActiveFromScreen(const CduPage& page, double elapsed)
 }
 
 void CduRouteReader::buildSnapshot() {
+    // Remember which fix was active before this rebuild.  A LEGS rescan can
+    // renumber the cache (the FMS drops the fix it just overflown), so the same
+    // numeric index then names a *later* waypoint.  That abandons a fly-by turn
+    // mid-arc: live ZSHC SUPA8D 2026-11-28, a rescan while the HC604 arc was
+    // already armed (`tz=1 tan=3.2`) moved base from 234.1 to 158.9, zeroed the
+    // turn and replaced it with a 45 deg intercept -- the aircraft flew through
+    // HC604.  The ident, not the index, is what has to survive the rebuild.
+    std::string prevActiveId = pendingPrevActiveId_;
+    pendingPrevActiveId_.clear();
+    if (prevActiveId.empty() && activeIndex_ >= 0 &&
+        activeIndex_ < static_cast<int>(route_.wpts.size())) {
+        prevActiveId = route_.wpts[static_cast<size_t>(activeIndex_)].id;
+    }
     route_.clear();
     const size_t count = cache_.legs.size();
     if (count == 0) {
         lastError_ = "CDU route cache empty";
         return;
     }
+    // Index this build started from.  The AirnavDis anchor below can move it,
+    // and that move has to be re-checked against the RF arcs once the legs (and
+    // their arc geometry) exist, at the end of this function.
+    const int prevActive = activeIndex_;
 
     double lat = 0.0;
     double lon = 0.0;
@@ -1088,10 +1260,18 @@ void CduRouteReader::buildSnapshot() {
         wpt.estSpeedKt = leg.estSpeedKt;
         wpt.speedValid = leg.estSpeedKt > 0 || leg.constraintSpeedKt > 0;
 
+        // resize() keeps the old elements.  A fix that is not in the nav
+        // database must not inherit last build's coordinates or posValid:
+        // FF757 pseudo-fixes are re-projected from the CDU distance on every
+        // rebuild, and a stale posValid would suppress that rebuild entirely.
         if (fixes.size() > i && fixes[i].valid) {
             wpt.lat = fixes[i].lat;
             wpt.lon = fixes[i].lon;
             wpt.posValid = true;
+            wpt.synthetic = false;
+        } else {
+            wpt.posValid = false;
+            wpt.synthetic = true;
         }
     }
 
@@ -1120,6 +1300,7 @@ void CduRouteReader::buildSnapshot() {
                 wpt.lat = outLat;
                 wpt.lon = outLon;
                 have = true;
+                wpt.synthetic = false;   // fixed intercept, not a moving point
             }
         } else if (!have && prevValid &&
                    (leg.legCourseDeg > 0 || dtk > 0.0)) {
@@ -1152,6 +1333,10 @@ void CduRouteReader::buildSnapshot() {
                     wpt.lat = outLat;
                     wpt.lon = outLon;
                     have = true;
+                    // The position is a projection of a *remaining distance*
+                    // printed on the CDU, so it drifts as the aircraft moves.
+                    // Geometric "passed the fix" tests are meaningless on it.
+                    wpt.synthetic = true;
                 }
             }
         }
@@ -1198,7 +1383,18 @@ void CduRouteReader::buildSnapshot() {
                     if (std::isfinite(d)) currentDiff = std::abs(d - airnavDistance);
                 }
             }
-            if (currentDiff > 1.0) activeIndex_ = best;
+            // A distance match alone must not teleport the active leg: many
+            // fixes on a departure are the same distance from the aircraft.
+            // Live ZULS 28R: 2 NM off the runway the index jumped 0 -> 7
+            // (LS819) because that fix happened to be the right distance
+            // ahead, and the aircraft turned back toward it.  Only advance over
+            // waypoints the aircraft has genuinely flown past.
+            constexpr int kMaxAirnavAdvance = 6;
+            bool reachable = best - activeIndex_ <= kMaxAirnavAdvance;
+            for (int i = std::max(0, activeIndex_); reachable && i < best; ++i) {
+                if (!WaypointBehind(route_, i, lat, lon)) reachable = false;
+            }
+            if (currentDiff > 1.0 && reachable) activeIndex_ = best;
         }
     }
 
@@ -1221,6 +1417,30 @@ void CduRouteReader::buildSnapshot() {
         }
         leg.hold = cache_.legs[static_cast<size_t>(i)].hold;
         leg.complex = leg.hold;
+        // Inbound course of the leg's own line.  Every leg with a start fix
+        // gets the fix-to-fix bearing; the single-point first leg gets the
+        // course printed on its LEGS row (the active leg's course), so the
+        // sequencing gate can protect the corner at that first real fix
+        // instead of releasing it unconditionally (see ActiveFixReached).
+        if (i == 0) {
+            const CduLeg& row = cache_.legs.front();
+            const bool haveCourse = row.legCourseDeg > 0 || dtk > 0.0;
+            const double crsTrue = row.legCourseDeg > 0
+                                       ? trueFromMagnetic(row.legCourseDeg, magVar)
+                                       : dtk;
+            if (haveCourse && std::isfinite(crsTrue)) {
+                leg.inboundCourseValid = true;
+                leg.inboundCourseTrueDeg = normalize360(crsTrue);
+            }
+        } else if (route_.wpts[static_cast<size_t>(i - 1)].posValid &&
+                   route_.wpts[static_cast<size_t>(i)].posValid) {
+            leg.inboundCourseValid = true;
+            leg.inboundCourseTrueDeg = bearingTrue(
+                route_.wpts[static_cast<size_t>(i - 1)].lat,
+                route_.wpts[static_cast<size_t>(i - 1)].lon,
+                route_.wpts[static_cast<size_t>(i)].lat,
+                route_.wpts[static_cast<size_t>(i)].lon);
+        }
         route_.legs.push_back(leg);
     }
 
@@ -1240,6 +1460,111 @@ void CduRouteReader::buildSnapshot() {
     } else {
         lastError_.clear();
         AnnotateRfArcs(route_, cifp_, nav_);
+
+        // A rescan (or any other renumbering of the LEGS cache) must not move
+        // the active fix past a corner that has not been flown yet.  Compare by
+        // ident: after a rescan the numeric index that used to name the active
+        // fix can name the fix *after* it, which silently drops the fly-by arc
+        // (live ZSHC SUPA8D, HC604 -> HC307, 2026-11-28).  This is the single
+        // gate covering the scan remap, the Airnav anchor, the page poll and
+        // the geometric fallback, all of which end up in this rebuild.
+        if (!prevActiveId.empty() && !IsPseudoFixIdent(prevActiveId) &&
+            route_.activeId != prevActiveId && activeIndex_ > 0) {
+            int oldPos = -1;
+            for (int i = 0; i < static_cast<int>(route_.wpts.size()); ++i) {
+                if (route_.wpts[static_cast<size_t>(i)].id == prevActiveId) {
+                    oldPos = i;
+                    break;
+                }
+            }
+            // oldPos == 0 means the FMS has already dropped the inbound fix,
+            // so holding there would select the single-point leg (no inbound
+            // course at all) and guidance would fall back to synthetic direct.
+            // In that case keep the new index and just report it.
+            if (oldPos == 0) {
+                if (lastAdvanceHoldId_ != prevActiveId ||
+                    lastAdvanceHoldTarget_ != route_.activeId) {
+                    Logf("CDU advance: %s dropped from LEGS, active is now %d (%s)",
+                         prevActiveId.c_str(), activeIndex_,
+                         route_.activeId.c_str());
+                    lastAdvanceHoldId_ = prevActiveId;
+                    lastAdvanceHoldTarget_ = route_.activeId;
+                }
+            } else if (oldPos > 0 && oldPos < activeIndex_) {
+                double hLat = 0.0;
+                double hLon = 0.0;
+                readAircraftPosition(hLat, hLon);
+                if (ValidLatLon(hLat, hLon) &&
+                    !ActiveFixReached(route_, oldPos, hLat, hLon)) {
+                    if (lastAdvanceHoldId_ != prevActiveId ||
+                        lastAdvanceHoldTarget_ != route_.activeId) {
+                        Logf("CDU advance held (fix ahead): %d (%s) -> %d (%s), %s not reached",
+                             activeIndex_, route_.activeId.c_str(), oldPos,
+                             prevActiveId.c_str(), prevActiveId.c_str());
+                        lastAdvanceHoldId_ = prevActiveId;
+                        lastAdvanceHoldTarget_ = route_.activeId;
+                    }
+                    activeIndex_ = oldPos;
+                    route_.activeWpt = oldPos;
+                    route_.activeLeg = oldPos;
+                    route_.nextLeg =
+                        (oldPos + 1 < static_cast<int>(count)) ? oldPos + 1 : -1;
+                    route_.activeId = prevActiveId;
+                    route_.nextId =
+                        (route_.nextLeg >= 0)
+                            ? route_.wpts[static_cast<size_t>(route_.nextLeg)].id
+                            : std::string();
+                    if (!route_.wpts[static_cast<size_t>(oldPos)].posValid) {
+                        route_.valid = false;
+                        route_.validationError = "active waypoint coordinates unresolved";
+                        lastError_ = route_.validationError;
+                    }
+                } else {
+                    lastAdvanceHoldId_.clear();
+                    lastAdvanceHoldTarget_.clear();
+                }
+            }
+        }
+
+        // The AirnavDis fallback runs before the legs exist, so a forward move
+        // it made could not be checked against the arc geometry.  Re-check it
+        // now that every leg carries its arc: an unflown RF arc must not be
+        // sequenced over (see ClampAdvancePastRfArcs).
+        if (prevActive >= 0 && activeIndex_ > prevActive) {
+            double gLat = 0.0;
+            double gLon = 0.0;
+            readAircraftPosition(gLat, gLon);
+            const int allowed =
+                ClampAdvancePastRfArcs(route_, prevActive, activeIndex_, gLat, gLon);
+            if (allowed != activeIndex_) {
+                Logf("CDU advance held on arc: %d (%s) -> %d instead of %d (%s)",
+                     prevActive,
+                     (prevActive < static_cast<int>(route_.wpts.size()))
+                         ? route_.wpts[static_cast<size_t>(prevActive)].id.c_str()
+                         : "-",
+                     allowed,
+                     (allowed < static_cast<int>(route_.wpts.size()))
+                         ? route_.wpts[static_cast<size_t>(allowed)].id.c_str()
+                         : "-",
+                     activeIndex_);
+                activeIndex_ = allowed;
+                route_.activeWpt = allowed;
+                route_.activeLeg = allowed;
+                route_.nextLeg =
+                    (allowed + 1 < static_cast<int>(count)) ? allowed + 1 : -1;
+                route_.activeId = route_.wpts[static_cast<size_t>(allowed)].id;
+                route_.nextId =
+                    (route_.nextLeg >= 0)
+                        ? route_.wpts[static_cast<size_t>(route_.nextLeg)].id
+                        : std::string();
+                if (!route_.wpts[static_cast<size_t>(allowed)].posValid ||
+                    route_.activeId.empty()) {
+                    route_.valid = false;
+                    route_.validationError = "active waypoint coordinates unresolved";
+                    lastError_ = route_.validationError;
+                }
+            }
+        }
     }
 }
 

@@ -66,6 +66,7 @@ void Config::clampValues() {
     lnavDirectInterceptDeg = std::clamp(lnavDirectInterceptDeg, 15.0, 60.0);
     lnavXtkBlendNm = std::clamp(lnavXtkBlendNm, 0.5, 10.0);
     lnavTurnLeadFactor = std::clamp(lnavTurnLeadFactor, 0.5, 3.0);
+    lnavFlybyRfLookaheadNm = std::clamp(lnavFlybyRfLookaheadNm, 0.0, 10.0);
     lnavMaxBankDeg = std::clamp(lnavMaxBankDeg, 10.0, 35.0);
     lnavTurnBankDeg = std::clamp(lnavTurnBankDeg, 5.0, 35.0);
     lnavTurnBankLowKts = std::clamp(lnavTurnBankLowKts, 60.0, 400.0);
@@ -86,12 +87,32 @@ void Config::clampValues() {
     lnavRollSmoothingTauSec = std::clamp(lnavRollSmoothingTauSec, 0.02, 1.0);
     lnavBankKTrack = std::clamp(lnavBankKTrack, 0.0, 4.0);
     lnavBankKXtk = std::clamp(lnavBankKXtk, 0.0, 3.0);
+    lnavXtkControlEnable = std::clamp(lnavXtkControlEnable, 0.0, 1.0);
+    lnavCdiConvergeEnable = std::clamp(lnavCdiConvergeEnable, 0.0, 1.0);
+    lnavCdiConvergeMaxDeg = std::clamp(lnavCdiConvergeMaxDeg, 0.0, 20.0);
+    lnavCdiConvergeGainDegPerNm = std::clamp(lnavCdiConvergeGainDegPerNm, 0.0, 40.0);
+    lnavBankArcRadialGain = std::clamp(lnavBankArcRadialGain, 0.0, 30.0);
+    lnavBankArcRadialDamp = std::clamp(lnavBankArcRadialDamp, 0.0, 30.0);
+    lnavBankArcRadialMaxDeg = std::clamp(lnavBankArcRadialMaxDeg, 0.0, 15.0);
     lnavBankMaxDeg = std::clamp(lnavBankMaxDeg, 5.0, 30.0);
+    lnavBankLegHoldSec = std::clamp(lnavBankLegHoldSec, 0.0, 5.0);
+    lnavBankPostArcXtkSuppressSec =
+        std::clamp(lnavBankPostArcXtkSuppressSec, 0.0, 5.0);
     lnavBankRateDegPerSec = std::clamp(lnavBankRateDegPerSec, 1.0, 15.0);
     lnavBankDeadbandDeg = std::clamp(lnavBankDeadbandDeg, 0.0, 3.0);
     lnavBankDeadbandNm = std::clamp(lnavBankDeadbandNm, 0.0, 0.2);
     lnavBankFilterTauSec = std::clamp(lnavBankFilterTauSec, 0.0, 1.0);
     lnavBankTrackRateDamp = std::clamp(lnavBankTrackRateDamp, 0.0, 3.0);
+    lnavTurnMode = std::clamp(lnavTurnMode, 0.0, 1.0);
+    lnavTurnFdKTrack = std::clamp(lnavTurnFdKTrack, 0.0, 4.0);
+    lnavTurnFdRadialLookaheadNm =
+        std::clamp(lnavTurnFdRadialLookaheadNm, 0.5, 10.0);
+    lnavTurnFdRollInLeadSec = std::clamp(lnavTurnFdRollInLeadSec, 0.0, 30.0);
+    lnavTurnFdMaxLeadDeg = std::clamp(lnavTurnFdMaxLeadDeg, 0.0, 25.0);
+    lnavTurnFdRollOutTailSec = std::clamp(lnavTurnFdRollOutTailSec, 0.0, 20.0);
+    lnavTurnFdRollInSec = std::clamp(lnavTurnFdRollInSec, 0.0, 10.0);
+    lnavTurnFdRollOutMarginDeg =
+        std::clamp(lnavTurnFdRollOutMarginDeg, 0.0, 20.0);
     rnpNm = std::clamp(rnpNm, 0.0, 10.0);
 
     vnavVsGain = std::clamp(vnavVsGain, 0.0, 2.0);
@@ -144,6 +165,15 @@ bool Config::load(const std::string& path) {
         else if (key == "lnav_direct_intercept_deg") { if (parseDouble(value, d)) lnavDirectInterceptDeg = d; }
         else if (key == "lnav_xtk_blend_nm") { if (parseDouble(value, d)) lnavXtkBlendNm = d; }
         else if (key == "lnav_turn_lead_factor") { if (parseDouble(value, d)) lnavTurnLeadFactor = d; }
+        else if (key == "lnav_turn_mode") { if (parseDouble(value, d)) lnavTurnMode = d; }
+        else if (key == "lnav_turn_fd_k_track") { if (parseDouble(value, d)) lnavTurnFdKTrack = d; }
+        else if (key == "lnav_turn_fd_radial_lookahead_nm") { if (parseDouble(value, d)) lnavTurnFdRadialLookaheadNm = d; }
+        else if (key == "lnav_turn_fd_roll_in_lead_sec") { if (parseDouble(value, d)) lnavTurnFdRollInLeadSec = d; }
+        else if (key == "lnav_turn_fd_max_lead_deg") { if (parseDouble(value, d)) lnavTurnFdMaxLeadDeg = d; }
+        else if (key == "lnav_turn_fd_roll_out_tail_sec") { if (parseDouble(value, d)) lnavTurnFdRollOutTailSec = d; }
+        else if (key == "lnav_turn_fd_roll_in_sec") { if (parseDouble(value, d)) lnavTurnFdRollInSec = d; }
+        else if (key == "lnav_turn_fd_roll_out_margin_deg") { if (parseDouble(value, d)) lnavTurnFdRollOutMarginDeg = d; }
+        else if (key == "lnav_flyby_rf_lookahead_nm") { if (parseDouble(value, d)) lnavFlybyRfLookaheadNm = d; }
         else if (key == "lnav_max_bank_deg") { if (parseDouble(value, d)) lnavMaxBankDeg = d; }
         else if (key == "lnav_turn_bank_deg") { if (parseDouble(value, d)) lnavTurnBankDeg = d; }
         else if (key == "lnav_turn_bank_low_kt") { if (parseDouble(value, d)) lnavTurnBankLowKts = d; }
@@ -170,7 +200,16 @@ bool Config::load(const std::string& path) {
         else if (key == "lnav_bank_direct") { if (parseBool(value, b)) lnavBankDirect = b; }
         else if (key == "lnav_bank_k_track") { if (parseDouble(value, d)) lnavBankKTrack = d; }
         else if (key == "lnav_bank_k_xtk") { if (parseDouble(value, d)) lnavBankKXtk = d; }
+        else if (key == "lnav_xtk_control_enable") { if (parseDouble(value, d)) lnavXtkControlEnable = d; }
+        else if (key == "lnav_cdi_converge_enable") { if (parseDouble(value, d)) lnavCdiConvergeEnable = d; }
+        else if (key == "lnav_cdi_converge_max_deg") { if (parseDouble(value, d)) lnavCdiConvergeMaxDeg = d; }
+        else if (key == "lnav_cdi_converge_gain_deg_per_nm") { if (parseDouble(value, d)) lnavCdiConvergeGainDegPerNm = d; }
+        else if (key == "lnav_bank_arc_radial_gain") { if (parseDouble(value, d)) lnavBankArcRadialGain = d; }
+        else if (key == "lnav_bank_arc_radial_damp") { if (parseDouble(value, d)) lnavBankArcRadialDamp = d; }
+        else if (key == "lnav_bank_arc_radial_max_deg") { if (parseDouble(value, d)) lnavBankArcRadialMaxDeg = d; }
         else if (key == "lnav_bank_max_deg") { if (parseDouble(value, d)) lnavBankMaxDeg = d; }
+        else if (key == "lnav_bank_leg_hold_sec") { if (parseDouble(value, d)) lnavBankLegHoldSec = d; }
+        else if (key == "lnav_bank_post_arc_xtk_suppress_sec") { if (parseDouble(value, d)) lnavBankPostArcXtkSuppressSec = d; }
         else if (key == "lnav_bank_rate_deg_s") { if (parseDouble(value, d)) lnavBankRateDegPerSec = d; }
         else if (key == "lnav_bank_deadband_deg") { if (parseDouble(value, d)) lnavBankDeadbandDeg = d; }
         else if (key == "lnav_bank_deadband_nm") { if (parseDouble(value, d)) lnavBankDeadbandNm = d; }
@@ -250,6 +289,15 @@ bool Config::save(const std::string& path) const {
     out << "lnav_direct_intercept_deg=" << lnavDirectInterceptDeg << "\n";
     out << "lnav_xtk_blend_nm=" << lnavXtkBlendNm << "\n";
     out << "lnav_turn_lead_factor=" << lnavTurnLeadFactor << "\n";
+    out << "lnav_turn_mode=" << lnavTurnMode << "\n";
+    out << "lnav_turn_fd_k_track=" << lnavTurnFdKTrack << "\n";
+    out << "lnav_turn_fd_radial_lookahead_nm=" << lnavTurnFdRadialLookaheadNm << "\n";
+    out << "lnav_turn_fd_roll_in_lead_sec=" << lnavTurnFdRollInLeadSec << "\n";
+    out << "lnav_turn_fd_max_lead_deg=" << lnavTurnFdMaxLeadDeg << "\n";
+    out << "lnav_turn_fd_roll_out_tail_sec=" << lnavTurnFdRollOutTailSec << "\n";
+    out << "lnav_turn_fd_roll_in_sec=" << lnavTurnFdRollInSec << "\n";
+    out << "lnav_turn_fd_roll_out_margin_deg=" << lnavTurnFdRollOutMarginDeg << "\n";
+    out << "lnav_flyby_rf_lookahead_nm=" << lnavFlybyRfLookaheadNm << "\n";
     out << "lnav_max_bank_deg=" << lnavMaxBankDeg << "\n";
     out << "lnav_turn_bank_deg=" << lnavTurnBankDeg << "\n";
     out << "lnav_turn_bank_low_kt=" << lnavTurnBankLowKts << "\n";
@@ -276,7 +324,16 @@ bool Config::save(const std::string& path) const {
     out << "lnav_bank_direct=" << (lnavBankDirect ? 1 : 0) << "\n";
     out << "lnav_bank_k_track=" << lnavBankKTrack << "\n";
     out << "lnav_bank_k_xtk=" << lnavBankKXtk << "\n";
+    out << "lnav_xtk_control_enable=" << lnavXtkControlEnable << "\n";
+    out << "lnav_cdi_converge_enable=" << lnavCdiConvergeEnable << "\n";
+    out << "lnav_cdi_converge_max_deg=" << lnavCdiConvergeMaxDeg << "\n";
+    out << "lnav_cdi_converge_gain_deg_per_nm=" << lnavCdiConvergeGainDegPerNm << "\n";
+    out << "lnav_bank_arc_radial_gain=" << lnavBankArcRadialGain << "\n";
+    out << "lnav_bank_arc_radial_damp=" << lnavBankArcRadialDamp << "\n";
+    out << "lnav_bank_arc_radial_max_deg=" << lnavBankArcRadialMaxDeg << "\n";
     out << "lnav_bank_max_deg=" << lnavBankMaxDeg << "\n";
+    out << "lnav_bank_leg_hold_sec=" << lnavBankLegHoldSec << "\n";
+    out << "lnav_bank_post_arc_xtk_suppress_sec=" << lnavBankPostArcXtkSuppressSec << "\n";
     out << "lnav_bank_rate_deg_s=" << lnavBankRateDegPerSec << "\n";
     out << "lnav_bank_deadband_deg=" << lnavBankDeadbandDeg << "\n";
     out << "lnav_bank_deadband_nm=" << lnavBankDeadbandNm << "\n";

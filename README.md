@@ -1,18 +1,15 @@
 # 757 LNAV/VNAV Plus
 
-> **Experimental CIFP + RNAV1 repository.** This tree is a copy of the stable
-> 1.2.36+vnav-profile plugin used to prototype CIFP-only departure-procedure
-> parsing and the direct-bank RNAV1 lateral mode.  ARINC 424 sequences come
-> from `Custom Data/CIFP/<ICAO>.dat`; coordinates are resolved from the nav
-> database.  See [`docs/CIFP_PROCEDURE_SOURCES.md`](docs/CIFP_PROCEDURE_SOURCES.md)
-> and the bilingual [`RELEASE_NOTES.md`](RELEASE_NOTES.md).  The stable plugin
-> remains in `E:\FF757 enhance`.
+> **Experimental CIFP + RNAV1 lateral guidance for the FlightFactor 757/767.**
+> ARINC 424 sequences come from `Custom Data/CIFP/<ICAO>.dat`; coordinates are
+> resolved from the nav database. See [`docs/CIFP_PROCEDURE_SOURCES.md`](docs/CIFP_PROCEDURE_SOURCES.md)
+> and the bilingual [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
 
 **An independent X-Plane plugin that improves LNAV/VNAV guidance for the FlightFactor 757/767 — it does not modify SASL, the aircraft files, or the FF avionics plugin.**
 
 > 独立的 X-Plane 插件，用于增强 FlightFactor 757/767 的 LNAV / VNAV 表现。它**不修改 SASL**、不改机模文件、也不改 FF 的 avionics 插件；只读取 FF757 公开的数据引用，并写入 X-Plane 标准的导航 / 飞行指引目标数据引用。删掉一个文件夹即可完全移除。
 
-当前版本：**v1.2.36+vnav-profile+lnav-turn+cifp-nav+rnav1-bank**（完整更新见 [`CHANGELOG.md`](CHANGELOG.md)；发布说明见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md)）
+当前版本：**v1.2.56**（完整更新见 [`CHANGELOG.md`](CHANGELOG.md)；发布说明见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md)）
 
 > ## ⚠️ 使用前必做 / BEFORE FIRST USE
 >
@@ -23,6 +20,10 @@
 > **At least one CDU must be on the `LEGS` page before flight (right CDU preferred). Without it the route scanner cannot read the flight plan and the LNAV enhancement will stay idle.**
 >
 > **Before using FMS `DIR` (direct-to), switch the LNAV source to `GPS CDI` and keep it there until the next waypoint; the plugin does not auto-detect DIR.**
+>
+> **LNAV 横向精度约 0.1 NM（直航段稳态偏差，0.05 NM 以内做不到），转弯与出弯瞬间 0.2～0.3 NM；不要用于 RNP 0.05 进近。详见「限制与免责」。**
+>
+> **LNAV lateral accuracy is about 0.1 NM (straight-leg steady offset; 0.05 NM is not achievable), 0.2-0.3 NM during and just after a turn. Do not use it for an RNP 0.05 approach - see Limitations.**
 
 **目录**： [中文](#中文) | [English](#english)
 
@@ -32,15 +33,18 @@
 
 ### 功能概览
 
+- **精度（先读这条）**：这是叠加在机模自动驾驶上的增强层，横向精度**不是 FMS 级别**。直航段会有约 **0.1 NM** 的稳态横向偏差（大侧风、高速或长航段时可达 0.2 NM），转弯与出弯瞬间可到 0.2～0.3 NM；**0.05 NM 以内做不到**，`RNP 0.05` 的进近不要指望它。需要更高精度时请断开 LNAV 手动飞或改用机模自身引导。
 - **RF 定半径弧段（CIFP-only）**：从 X-Plane `Custom Data/CIFP/<ICAO>.dat` 读取 ARINC 424 RF 航段（圆心、半径、左/右转、扫掠角），坐标由 nav database 解析。插件沿入弧航道带飞，弧上按“切线 + 径向修正”跟踪；RF 段完全绕过普通 LNAV 的路段锁存，避免弧后跳回旧腿。RF 坡度前馈带同帧方向一致性检查：当前馈符号与目标航向误差相反时（例如 IDBON），该帧不使用前馈，退回普通直滚。
-- **横向控制：直滚默认，航向直写兜底**：默认 `lnav_bank_direct=1`，插件写绝对 FD 滚转角（航迹误差 + 偏航距，限 25°），同时保留航向直写路径。FD 滚转不可写或直滚关闭时，回退到 `override_nav_heading=1` + `nav_steer_deg_mag` 航向直写（风补角 `hdg−trk` + 航迹阻尼，限 ±10°），同一时间只允许一个横向控制器。机模每帧把 override 清 0 属正常，插件会重新置位。`lnav_heading_direct=0` 时直飞段交还机模、override 只保留在 RF 段；`lnav_rf_nav_override=0` 让 RF 段退回 ±4° FD 滚转修正。直飞段的小偏差再由 L1 前视项（`lnav_l1_factor`，默认 1.6）温和收敛。
-- **LNAV 转弯与截获**：Boeing 式捕获——|XTK| ≥ 2.5 NM 时固定 30° 截获，以内按 `atan(xtk/dist)` 直飞修正；按地速与坡度限制计算提前转弯；航向锚定仅在 FMS 与自算航向差 ≤8° 时使用；CDI 校验需连续 ~2 s 不一致才降级，并有 `ROUTE HOLD` 兜底。
-- **航点识别**：以 CDU LEGS 第 1 页第 1 行为"下一个航点"，双向校正索引；辅以 FF757 `AirnavDis/AirnavBrg` 同步与沿航迹投影排序。RF 标注只在（入口→终点）在程序库中确为 RF 对时才成立，不会把别的 SID 的弧套到直飞段。
+- **横向控制：直滚默认，航向直写兜底**：默认 `lnav_bank_direct=1`，插件写绝对 FD 滚转角（航迹误差 + 坡度前馈，限 25°），同时保留航向直写路径。FD 滚转不可写或直滚关闭时，回退到 `override_nav_heading=1` + `nav_steer_deg_mag` 航向直写（风补角 `hdg−trk` + 航迹阻尼，限 ±10°），同一时间只允许一个横向控制器。机模每帧把 override 清 0 属正常，插件会重新置位。`lnav_heading_direct=0` 时直飞段交还机模、override 只保留在 RF 段；`lnav_rf_nav_override=0` 让 RF 段退回 ±4° FD 滚转修正。
+- **LNAV 转弯（fly-by）：FD 主导的路径转弯**（`lnav_turn_mode=1`，默认）：坡度前馈按弧角淡入淡出（切点前 12 s 起淡入、弧末前 5 s 淡到 0），叠加对弧切线的航迹误差项；**FD 杆领先机翼不超过 8°**，稳态滚转约 1.6 °/s，杆不会被顶在 25° 限幅。计划坡度 22°、半径按地速算、弧与两段相切。浅弯按转角缩放坡度（`Δ/25°`，下限 15%），几度的航向修正不再用满坡度。**FMS 在弧上切腿时守住正在飞的角**，直到机翼对出站航向 2° 内才交还直航段律；前馈被方向检查丢掉时保持计划转向（不反向），目标航迹钳在出站航向（不过头）。`lnav_turn_mode=0` 恢复前馈律。
+- **LNAV 转弯（RF 弧）**：目标航迹 = 飞机当前径向的切线 + 到计划圆的径向误差修正（`atan2`，限 ±30°），前视距离 `lnav_flyby_rf_lookahead_nm`（默认 1 NM）。闭环：飞机偏出计划圆会被拉回；坡度前馈带同帧方向一致性检查；换段瞬间坡度目标冻结 `lnav_bank_leg_hold_sec`（默认 0.2 s）。
+- **LNAV 直航段回中线**：横向偏移不进控制链（`lnav_xtk_control_enable=0`）。直航段的目标航向 = 航段航向 + GPS CDI 收敛角 `clamp(lnav_cdi_converge_gain_deg_per_nm × CDI 偏差, ±lnav_cdi_converge_max_deg)`，默认 10 °/NM、上限 6°，与到点距离无关，偏差按约 5.7 NM 的 e 折距离衰减、不过零。只在直航段生效，FMS 航向与航段航向差超过 10° 时自动停用；`lnav_cdi_converge_enable=0` 为纯航向保持。横向偏移仍保留在日志、dataref 与 RNP/ANP 监控里。
+- **航点识别**：以 CDU LEGS 第 1 页第 1 行为"下一个航点"，双向校正索引；辅以 FF757 `AirnavDis/AirnavBrg` 同步与沿航迹投影排序；FMS 提前推进 TO 航点时守住当前活动点；重扫只能把活动索引往前推。航向锚定仅在 FMS 与自算航向差 ≤8° 时使用；CDI 校验需连续 ~2 s 不一致才降级，并有 `ROUTE HOLD` 兜底。RF 标注只在（入口→终点）在程序库中确为 RF 对时才成立，不会把别的 SID 的弧套到直飞段。
 - **CIFP 离场程序补全**：按航路前几个航点自动匹配最近机场（60 NM 内）的 CIFP SID；如果 CDU 路由从程序中间开始，允许 2 个航点且位于程序末尾的后缀匹配。程序航段、RF 圆弧和坐标在第一个公共航点处接回 FMS 航路；`cifp_procedure_route=0` 可关闭。CIFP 无跑道入口坐标，且跑道过渡与公共航段仍是分开的 CIFP 块，离场起始段可能从第一个可解析航点开始。
-- **RNAV1 直接滚转**：`lnav_bank_direct=1`（默认）由插件写绝对 FD 滚转角，而不是只给航向目标；坡度按航迹误差 + 偏航距计算，限 25°，指令速率 6°/s，带 0.5°/0.02 NM 死区、0.08 s 低通和 0.5 的航迹转率阻尼。fly-by / RF 圆弧有坡度前馈；前馈符号与当前目标航向误差相反时本帧不使用，避免 IDBON 那类“前馈压住飞机、航迹卡死”。菜单 **LNAV bank direct (RNAV1)** 可开关。RF 段不使用普通 LNAV 的路段锁存。
+- **RNAV1 直接滚转**：`lnav_bank_direct=1`（默认）由插件写绝对 FD 滚转角，而不是只给航向目标；坡度按航迹误差 + 坡度前馈计算（`lnav_xtk_control_enable=1` 时再加偏航距项），限 25°，杆的转动速率 3°/s（`lnav_bank_rate_deg_s`），带 0.5°/0.02 NM 死区、0.08 s 低通和 0.5 的航迹转率阻尼。飞机实际滚转率是最终约束：FF757 的 AP 约为 0.2 °/s 每 1° 杆-坡度差，所以转弯律把杆的领先量限在 8°。fly-by / RF 圆弧有坡度前馈；前馈符号与当前目标航向误差相反时本帧不使用，避免 IDBON 那类“前馈压住飞机、航迹卡死”。菜单 **LNAV bank direct (RNAV1)** 可开关。RF 段不使用普通 LNAV 的路段锁存。
 - **VNAV 垂直路径**：按约束高度/垂直路径计算所需升降率，路径归队按 `ROD_cmd = ROD_path + (h_actual − h_path) / τ`，默认 `τ=1.5 min`（`vnav_path_tau_min`）；叠加垂直加速度阻尼，经低通与限速率写入 FD 俯仰；VNAV SPD（爬升/控速）阶段完全透传。下降（DES）时插件锁定俯仰优先权（`vnav_priority`），消除与机模 VNAV 的逐帧"夺权"。CDU 高度限定符 `A`/`B` 按 ±200 ft 边界处理：`A` 表示最高不超过限制高度 +200 ft，`B` 表示最低不低于限制高度 −200 ft；已满足的边界不产生目标，否则以显示高度为目标。
 - **VNAV 速度限制**：自动处理 250 KT / 10000 ft 硬限制，并按 1 NM / 10 KT 计算减速提前量（`vnav_speed_limits_enabled` 可关）；自动 250 KT 只在进入减速窗口后激活，不会在巡航高度提前几十海里点亮。
-- **RNP / ANP 监控**：按飞行阶段给出 RNP（巡航 2.0 / 终端 1.0 / 最后进近 0.3 NM），`ANP(trk)` 为航迹保持误差代理量；持续超限约 2 s 显示 `NAV UNABLE RNP` 并写日志（仅提示，不干预操纵）。
+- **RNP / ANP 监控**：按飞行阶段给出 RNP（巡航 2.0 / 终端 1.0 / 最后进近 0.3 NM），ANP 按**正在飞的路径**量（弧上为相对计划圆的径向误差，弧后为出站段偏移）；持续超限约 2 s 显示 `NAV UNABLE RNP` 并写日志（仅提示，不干预操纵）。
 - **航路读取**：优先读 FF757 私有 `rteData`；没有时扫描 CDU LEGS 页面（优先右 CDU），解析航点、高度、速度与航段距离，扫完恢复原页面。
 - **性能**：FF757 navdata 每会话只建一次内存索引（16 字节记录，硬上限约 10 MB），之后按 ident 二分查找；飞行循环里没有磁盘扫描。
 - **可观察、可关闭**：状态窗实时显示模式、航段来源、XTK、目标航向、RF 弧度进度、RNP/ANP 与提示；每个增强层都能用菜单、配置或 dataref 单独关闭。
@@ -63,18 +67,18 @@
 
 - **X-Plane 12**（主要目标）。XP11.30+ 可能可用（只用稳定 XPLM API），但未测试。
 - **FlightFactor 757 v2**（所有使用 `757767Avionics` 的 -200/-300/F 型号）。767 共用 avionics，也会被识别，但不是主要目标。
-- 当前发布包 `757LVNAVPlus-win-1.2.36-rnav1-bank.zip` 为 **Windows x64**；其他平台按源码构建。
+- 当前发布包 `757LVNAVPlus-win-1.2.56.zip` 为 **Windows x64**；其他平台按源码构建。
 
 FF757 私有航路 dataref 是**未公开**的：插件做尽力绑定，并始终用标准 GPS CDI 校验。如果某版本完全不暴露私有航路树（本机测试的 FF757 v2 就是如此），插件改读 CDU **LEGS 页面**：抓取显示的航点、高度、速度与航段距离，用 FF757 navdata 解析坐标，扫完恢复原页面。如果连 CDU 显示也不可用，LNAV 回退到 GPS CDI，仍可工作。
 
 扫描需要两台 CDU 中至少一台停在 LEGS 页，优先使用右 CDU 以保留机长 CDU。扫描期间插件会短暂翻页，结束后回到原页面。默认按**可见页面内容变化**触发；内容不变不重复扫描，默认没有定时扫描。`MOD` 页内容变化会扫一次但保留原 ACT 缓存；`EXEC`（ACT RTE）后再扫描替换。菜单 **Rescan CDU route** 可手动扫描；**Dump diagnostics** 只写日志、不触发扫描。
 
-当前航点每 0.5 s 用 FF757 `AirnavDis` + `AirnavBrg` 同步；CDU LEGS 第 1 页第 1 行（下一个航点）双向权威；几何回退只在飞机真正沿出航方向越过该点时才推进。每次扫描都会在 `Output/757LVNAVPlus.log` 写 `CDU scan begin` / `CDU scan done`。
+当前航点每 0.5 s 用 FF757 `AirnavDis` + `AirnavBrg` 同步；CDU LEGS 第 1 页第 1 行（下一个航点）双向权威；几何回退只在飞机真正沿出航方向越过该点时才推进；FMS 在转弯起始点提前推进 TO 航点时守住当前活动点；重扫只能把活动索引往前推，不会拨回已飞过的点。每次扫描都会在 `Output/757LVNAVPlus.log` 写 `CDU scan begin` / `CDU scan done`。
 
 ### 安装
 
 1. **完全退出 X-Plane。**
-2. 解压发布包，把 `64/` 复制到 757 机型目录（必要时新建 `plugins/757LVNAVPlus`）：
+2. 解压发布包（根目录就是 `757LVNAVPlus/`），把整个文件夹复制到 757 机型的 `plugins/` 下：
 
    ```
    X-Plane 12/Aircraft/<你的 757 机型目录>/plugins/757LVNAVPlus/
@@ -91,21 +95,23 @@ FF757 私有航路 dataref 是**未公开**的：插件做尽力绑定，并始�
          docs/
          licenses/
          README.md
-+        RELEASE_NOTES.md
+         RELEASE_NOTES.md
          CHANGELOG.md
          LICENSE
          NOTICE.md
          THIRD_PARTY_NOTICES.md
    ```
 
-   不要多套一层同名文件夹——`.xpl` 必须直接位于 `757LVNAVPlus/64/` 下。
+   不要多套一层同名文件夹——`.xpl` 必须直接位于 `757LVNAVPlus/64/` 下；若 `plugins/` 下直接有残留的 `64/win.xpl`，删掉它。
 
 3. 启动 X-Plane 并加载 FF757，`Plugins → 757 LNAV/VNAV Plus` 应出现。`Log.txt` 中应能看到：
 
    ```
-   [757LVNAV+] 757 LNAV/VNAV Plus v1.2.36+cifp-nav+rnav1-bank starting
+   [757LVNAV+] 757 LNAV/VNAV Plus v1.2.56-EXPERIMENT+... starting
    [757LVNAV+] FF avionics datarefs: found
    ```
+
+   判断插件有没有起来只搜 `757LVNAV+]`（不要带版本串，版本串含多段标记）。
 
    可能出现"未签名插件"提示；若模拟器设置为阻止未签名插件，请在插件安全设置里放行。
 
@@ -149,7 +155,7 @@ X-Plane 12/Output/757LVNAVPlus.log
 - **LNAV** 开启：改善航向跟踪、提前转弯与 RF 弧。
 - **VNAV** 开启：小幅垂直路径修正 + FD 俯仰平滑。
 - **VNAV smoothing** 开启：无垂直路径时只平滑 FD 俯仰基线（不做修正）。
-- **直滚默认开启**（`lnav_bank_direct=1`）：写绝对 FD 滚转角，限 25°、速率 6°/s、低通 0.08 s、转率阻尼 0.5；FD 滚转不可写时自动回退到航向直写。`lnav_heading_direct=0` 则直飞段交还机模、override 只用于 RF 段；`lnav_rf_nav_override=0` 让 RF 段退回 ±4° FD 滚转；`lnav_rf_enabled=0` 则 RF 段完全透传。
+- **直滚默认开启**（`lnav_bank_direct=1`）：写绝对 FD 滚转角，限 25°、杆速率 3°/s、低通 0.08 s、转率阻尼 0.5；FD 滚转不可写时自动回退到航向直写。`lnav_heading_direct=0` 则直飞段交还机模、override 只用于 RF 段；`lnav_rf_nav_override=0` 让 RF 段退回 ±4° FD 滚转；`lnav_rf_enabled=0` 则 RF 段完全透传。
 - **CIFP 离场覆盖**默认开启（`cifp_procedure_route=1`）；不匹配时自动使用原始 FMS 航路。
 - 地面、AP 断开、未识别到导航/垂直模式、航路或 CDI 无效时自动待命。
 
@@ -157,15 +163,21 @@ X-Plane 12/Output/757LVNAVPlus.log
 
 | 限值 | 默认 |
 | --- | --- |
-| LNAV 截获角（偏航距 ≥ `lnav_xtk_blend_nm` 时） | 30° |
-| LNAV 直飞截获上限 | 45° |
+| LNAV 横向精度 | 直航段稳态偏差约 **0.1 NM**（0.05 NM 做不到），见「限制与免责」 |
+| 直航段 CDI 收敛角 | 10 °/NM × CDI 偏差，上限 6°（`lnav_xtk_control_enable=1` 时另加 30° 截获 / 45° 直飞上限） |
 | LNAV 航向误差钳位 | 60° |
-| LNAV 提前转弯使用坡度 | 17°（≤180 KT）→18°（≥260 KT） |
+| LNAV 转弯律（fly-by） | FD 主导（`lnav_turn_mode=1`），计划坡度 22°，提前量 12 s，改出尾 5 s + 余量 2° |
+| FD 杆领先机翼 | ≤ 8°（`lnav_turn_fd_max_lead_deg`，0 = 不限） |
+| 浅弯坡度缩放 | `clamp(Δ/25°, 0.15, 1.0)` × 计划坡度 |
+| 换腿保持 | 到出站航向 2° 内；距离保护 `max(3 NM, 2.5 × 半径)` |
+| LNAV fly-by 弧引导（`lnav_turn_mode=0` / RF） | 当前径向切线 + 径向误差修正，限 ±30°，前视 1 NM |
+| LNAV 换段坡度冻结 | 0.2 s |
+| LNAV 提前转弯使用坡度 | 22°（`lnav_turn_bank_deg`，全速域） |
 | RF 出弧提前量 | 3° 弧度 |
 | RF 航迹阻尼 | 0.35 × 航迹误差，上限 10° |
 | RF 坡度前馈 | 按 `atan(V²/(gR))`，方向与目标航向误差相反时本帧禁用 |
 | 直滚坡度上限 | 25° |
-| 直滚指令速率 | 6°/s |
+| 直滚指令速率 | 3°/s（`lnav_bank_rate_deg_s`） |
 | 直滚低通 / 死区 | 0.08 s；0.5° / 0.02 NM |
 | 直滚转率阻尼 | 0.5°/（°/s），上限 6° |
 | VNAV 俯仰修正 | ±2.5° |
@@ -221,6 +233,8 @@ X-Plane 12/Output/757LVNAVPlus.log
 | `route_source` | int R | 0 无，1 私有 `rteData`，2 CDU LEGS 页 |
 | `route_legs`, `route_wpts` | int R | 航路规模 |
 | `active_wpt`, `active_leg`, `next_leg` | int R | 当前索引 |
+| `route/first_lat`, `route/first_lon` | float R | 航路首个有效航点坐标（航路无效时为 0） |
+| `route/last_lat`, `route/last_lon` | float R | 航路最后一个有效航点坐标（航路无效时为 0） |
 | `ap_mode`, `roll_mode`, `pitch_mode`, `vnav_phase` | int R | FF757 原始模式值 |
 | `ap_engaged`, `lnav_override` | int R | 检测状态（含插件在 RF 段持有的 override） |
 | `xtk_nm`, `distance_nm` | float R | 偏航距 / 距离 |
@@ -241,7 +255,11 @@ X-Plane 12/Output/757LVNAVPlus.log
 - **直滚没有跟随**：确认 Config 行 `BankD=1`，且日志中 `LNAV servo` 的 `bankCmd` 有值。若 FD roll 不可写，插件会回退到航向直写并在 notes 提示；此时可关闭直滚（菜单或 `lnav_bank_direct=0`）。
 - **RF 段航向卡住**：先看 `tb=` 与 `ff=`。`ff=0` 表示前馈方向与目标航向误差相反、已忽略，属正常保护；若仍卡住，附上 `src=RF ARC` 那几行日志。
 - **CIFP 没匹配**：检查最近机场是否在 60 NM 内、CIFP 文件是否存在，以及状态窗 `CIFP:` 行；程序从中间开始时至少要匹配到程序末尾 2 个航点。
-- **`NAV UNABLE RNP`**：`ANP(trk)` 是相对本插件路径的航迹保持代理量，不是 FMS 的 GPS/IRS ANP；仅提示，不参与操纵。
+- **`NAV UNABLE RNP`**：ANP 相对本插件正在飞的路径计算（弧上为径向误差），不是 FMS 的 GPS/IRS ANP；仅提示，不参与操纵。切入航路时偏得较多、或大弯出弯刚切到下一段时，可能出现持续几秒的短促告警并自动清除。
+- **直航段不回中线 / 左右摆动**：看 `LNAV servo` 行的 `cdi=` 与 `corr=`（应约为 10 × cdi）。不回中线先确认 `lnav_cdi_converge_enable=1`；收敛太慢把 `lnav_cdi_converge_gain_deg_per_nm` 调到 15；有摆动调到 5，或设 `lnav_cdi_converge_enable=0` 改为纯航向保持。
+- **转弯中途改了方向**：附上日志里该段前后各 30 行（含 `CDU active` 与 `route:` 行），重点看 `arc`、`rerr`、`bankCmd`；弧上 `base` 应保持旧航段直到弧飞完，`note` 带 `(leg latch)`。
+- **转弯摆过头 / 出弯过冲**：看 `rerr` 是否在 ±0.3 NM 内、`fd` 与 `bank` 的差是否超过 8°。出弯偏晚把 `lnav_turn_fd_roll_out_margin_deg` 加 1；进弯太早把 `lnav_turn_fd_roll_in_lead_sec` 降到 8。
+- **小角度修正却压了大坡度**：确认版本串含 `fdlead`；`tot` 很小（<10°）时坡度应同比例缩小，若仍给满 22° 请附该段日志。
 
 ### 从源码构建
 
@@ -279,7 +297,9 @@ SASL 是机模使用的加密脚本环境。修改它脆弱、涉及许可，并
 
 ### 限制与免责
 
-- **实验性**：已编译并通过单元测试，但未在所有 FF757 变体上实飞验证；请先在可弃档或带安全员的情况下试飞。
+- **实验性**：已编译并通过单元测试（658 项），LNAV 横向引导在一台机器、四条航线上实飞验证过，未在所有 FF757 变体上验证；请先在可弃档或带安全员的情况下试飞。
+- **LNAV 会有约 0.1 NM 的误差**：直航段稳态横向偏差约 **0.1 NM**（大侧风、高速或长航段时可达 0.2 NM），转弯与出弯瞬间可到 0.2～0.3 NM，收不到 0.05 NM 以内。原因是插件不改 FMS 的 CDI 闭环（`lnav_xtk_control_enable=0`），横向偏差只经 CDI 收敛律间接修正，而 FMS 的 `cdi` 读数约为自算偏差的一半。这是设计取舍，不是待修的 bug。
+- 其他已知残留：高速度 + 逆风时大转弯的坡度会顶到 25° 限幅（计划半径按地速算，是指令饱和不是失步）；零星短促的 `NAV UNABLE RNP`（几秒内自动清除）。详见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md)。
 - FF757 航路 dataref 未公开；以 CDI 校验为护栏。私有树缺失时改读 CDU LEGS 页（扫描会短暂翻页再恢复）。
 - RF 弧依赖 X-Plane CIFP：CIFP 没有对应 RF 行时按普通直飞段处理。CIFP 不含跑道入口坐标，且跑道过渡与公共航段是分开的块，离场第一段可能从第一个可解析航点开始。
 - CIFP SID 检测基于航点 ident：平行跑道的程序如果共享很长前缀可能并列选中，状态窗会显示实际选中的程序名；CIFP 周期也可能与 FF757 navdata 不同，使用前对照 FMS 航路。
@@ -314,6 +334,13 @@ corners, overshoot turns or fly RF legs as polygons, its VNAV pitch can be
 noisy, and it does not monitor RNP. This plugin adds a **supervisory guidance
 layer** on top of the aircraft's own autopilot.
 
+- **Accuracy (read this first)**: this is a supervisory layer over the model's
+  autopilot, not an FMS-grade guidance system. Expect a steady cross-track
+  offset of about **0.1 NM** on straight legs (up to 0.2 NM in strong
+  crosswinds, at high speed or over long legs) and 0.2-0.3 NM during and just
+  after a turn; it does **not** hold 0.05 NM, so do not rely on it for an
+  RNP 0.05 approach. Disconnect and hand-fly, or use the model's own guidance,
+  when that accuracy is required.
 - **RF constant-radius arcs (CIFP-only)**: geometry comes from X-Plane
   `Custom Data/CIFP/<ICAO>.dat` ARINC 424 RF rows (centre, radius, left/right,
   sweep); coordinates are resolved through the nav database. The plugin flies
@@ -323,23 +350,47 @@ layer** on top of the aircraft's own autopilot.
   course error, it is ignored for that frame (the IDBON lock case).
 - **Lateral control: direct bank by default, heading-direct fallback**:
   `lnav_bank_direct=1` writes an absolute FD roll target (track error +
-  cross-track, 25° cap). If FD roll is not writable or direct bank is disabled,
+  bank feed-forward, 25° cap). If FD roll is not writable or direct bank is disabled,
   the plugin falls back to `override_nav_heading=1` +
   `nav_steer_deg_mag` heading guidance (wind-correction angle plus track
   damping, ±10°). Only one lateral controller is active at a time. The model
   clearing the override every frame is normal and is re-asserted.
   `lnav_heading_direct=0` hands straight legs back to the FF757 and keeps the
   override RF-only; `lnav_rf_nav_override=0` uses the ±4° FD-roll nudge on RF.
-  Small straight-leg offsets are closed by an L1 look-ahead term
-  (`lnav_l1_factor`, 1.6 default).
-- **LNAV capture and turns**: Boeing-style capture - a constant 30° intercept
-  beyond 2.5 NM cross-track, direct homing `atan(xtk/dist)` below it; turn
-  anticipation from groundspeed and bank limit; FMS course anchoring only
-  within 8°; CDI validation needs ~2 s of sustained disagreement before
-  downgrading, with `ROUTE HOLD` as the fallback.
+- **LNAV turns (fly-by): FD-led path turn** (`lnav_turn_mode=1`, default). The
+  bank feed-forward fades in and out with arc angle (in from 12 s before the
+  tangent point, out to zero 5 s before the arc end) and a track-error term acts
+  on the arc tangent; **the FD bar leads the wings by at most 8°**, giving a
+  steady ~1.6 °/s roll instead of pinning the bar at the 25° cap. Planned bank
+  22°, radius from groundspeed, arc tangent to both legs. Shallow corners scale
+  the bank with the turn size (`Δ/25°`, floor 15%), so a few degrees of course
+  change is not flown with full bank. **When the FMS advances its active leg on
+  the arc, the corner being flown is held** until the wings are within 2° of the
+  outbound course. No reversal (the planned direction is kept when the direction
+  check drops the feed-forward) and no over-turn (clamped at the outbound
+  course). `lnav_turn_mode=0` restores the feed-forward law.
+- **LNAV turns (RF arcs)**: the target course is the tangent at the aircraft's
+  current radial plus a correction for the radial error to the planned circle
+  (`atan2`, clamped ±30°), look-ahead `lnav_flyby_rf_lookahead_nm` (1 NM). Closed
+  loop: an aircraft that drifts off the circle is brought back; the bank
+  feed-forward carries a same-frame direction check; the bank target is frozen
+  for `lnav_bank_leg_hold_sec` (0.2 s) at a leg change.
+- **LNAV straight-leg convergence**: cross-track is not in the control chain
+  (`lnav_xtk_control_enable=0`). On a straight leg the desired course is the
+  leg course plus a GPS CDI convergence angle
+  `clamp(lnav_cdi_converge_gain_deg_per_nm * CDI deviation, +/-lnav_cdi_converge_max_deg)`
+  — 10 deg/NM and a 6° cap by default, independent of the distance to the fix,
+  with an exponential decay (e-fold about 5.7 NM) that does not cross over.
+  Straight legs only, disabled when the FMS course differs from the leg by more
+  than 10°; `lnav_cdi_converge_enable=0` is pure heading hold. Cross-track is
+  still reported in logs, datarefs and RNP/ANP monitoring.
 - **Waypoint recognition**: CDU LEGS page 1 line 1 (the next waypoint) is
   authoritative in both directions, backed by `AirnavDis/AirnavBrg` sync and
-  along-track sequencing. A leg is annotated as RF only when its
+  along-track sequencing; the active fix is held when the FMS sequences its TO
+  waypoint early at a turn start, and a rescan can only move the active index
+  forward. FMS course anchoring is used only within 8°; CDI validation needs
+  ~2 s of sustained disagreement before downgrading, with `ROUTE HOLD` as the
+  fallback. A leg is annotated as RF only when its
   entry→exit pair really is RF in the procedure database, so another SID's
   arc is never borrowed for a straight leg.
 - **CIFP departure completion**: the active SID is matched from the route's
@@ -350,8 +401,12 @@ layer** on top of the aircraft's own autopilot.
   runway transitions are still separate CIFP blocks, so the very first
   departure leg may start at the first resolved fix.
 - **RNAV1 direct bank**: `lnav_bank_direct=1` (default) writes an absolute FD
-  roll target from track error + cross-track, capped at 25°, slewed at 6°/s,
-  with a 0.5° / 0.02 NM deadband, 0.08 s low-pass and 0.5 track-rate damping.
+  roll target from track error + bank feed-forward (plus the cross-track term
+  when `lnav_xtk_control_enable=1`), capped at 25°, bar slewed at 3°/s
+  (`lnav_bank_rate_deg_s`), with a 0.5° / 0.02 NM deadband, 0.08 s low-pass and
+  0.5 track-rate damping. The aircraft's own roll rate is the real limit: the
+  FF757 AP rolls at about 0.2 °/s per degree of bar-to-bank gap, which is why the
+  turn law caps the bar's lead at 8°.
   Fly-by/RF arcs publish a bank feed-forward; it is rejected when its sign
   opposes the current target-course error. Menu **LNAV bank direct (RNAV1)**
   toggles it.
@@ -367,8 +422,9 @@ layer** on top of the aircraft's own autopilot.
 - **VNAV speed limits**: 250 KT below 10000 ft and a 1 NM per 10 KT decel lead
   (`vnav_speed_limits_enabled` turns it off); the automatic 250 KT target arms
   only inside the deceleration window, not tens of miles early at cruise.
-- **RNP/ANP monitoring**: RNP by phase (2.0 enroute / 1.0 terminal / 0.3 final),
-  `ANP(trk)` as a track-keeping proxy; sustained exceedance shows
+- **RNP/ANP monitoring**: RNP by phase (2.0 enroute / 1.0 terminal / 0.3 final);
+  ANP is measured against the **path being flown** (radial error to the planned
+  circle on an arc, the outbound cross-track after it); sustained exceedance shows
   `NAV UNABLE RNP` and logs it (monitoring only).
 - **Route source**: private FF757 `rteData` first; otherwise the CDU LEGS page
   (right CDU preferred) is scanned for idents, altitudes, speeds and distances,
@@ -426,7 +482,7 @@ while a route scan is running.
   but XP11 is not tested.
 - **FlightFactor 757 v2** (all -200/-300/F variants using `757767Avionics`).
   The 767 shares the avionics and is detected too; it is not the primary target.
-- The current release (`757LVNAVPlus-win-1.2.36-rnav1-bank.zip`) is **Windows
+- The current release (`757LVNAVPlus-win-1.2.56.zip`) is **Windows
   x64**. macOS/Linux can be built from source.
 
 The FF757 private route datarefs are **undocumented**. They are read
@@ -448,14 +504,16 @@ previous ACT cache is kept; the EXEC (`ACT RTE`) content then replaces it.
 The active waypoint is synchronised from `AirnavDis` + `AirnavBrg` every 0.5 s;
 CDU LEGS page 1 line 1 is authoritative in both directions; the geometric
 fallback advances only when the aircraft is genuinely past a fix along the
-outbound leg. Every scan writes `CDU scan begin` / `CDU scan done` to
+outbound leg; the active fix is held when the FMS sequences its TO waypoint early
+at a turn start; a rescan can only move the active index forward, never back to a
+fix already flown. Every scan writes `CDU scan begin` / `CDU scan done` to
 `Output/757LVNAVPlus.log`.
 
 ### Installation
 
 1. **Close X-Plane completely.**
-2. Unzip the release and copy the `64/` folder into your 757 aircraft folder
-   (create `plugins/757LVNAVPlus` if needed):
+2. Unzip the release (its root is already `757LVNAVPlus/`) and copy the whole
+   folder into your 757 aircraft folder's `plugins/`:
 
    ```
    X-Plane 12/Aircraft/<your Boeing 757 folder>/plugins/757LVNAVPlus/
@@ -472,7 +530,7 @@ outbound leg. Every scan writes `CDU scan begin` / `CDU scan done` to
          docs/
          licenses/
          README.md
-+        RELEASE_NOTES.md
+         RELEASE_NOTES.md
          CHANGELOG.md
          LICENSE
          NOTICE.md
@@ -480,14 +538,18 @@ outbound leg. Every scan writes `CDU scan begin` / `CDU scan done` to
    ```
 
    Do not add an extra nested folder with the same name - the `.xpl` must be
-   directly inside `757LVNAVPlus/64/`.
+   directly inside `757LVNAVPlus/64/`. If a stray `64/win.xpl` sits directly
+   under `plugins/`, delete it.
 
 3. Start X-Plane, load the FF757, and check `Log.txt` for:
 
    ```
-   [757LVNAV+] 757 LNAV/VNAV Plus v1.2.36+cifp-nav+rnav1-bank starting
+   [757LVNAV+] 757 LNAV/VNAV Plus v1.2.56-EXPERIMENT+... starting
    [757LVNAV+] FF avionics datarefs: found
    ```
+
+   To check that the plugin started, search for `757LVNAV+]` only (do not match
+   the whole version string, it carries several build tags).
 
    X-Plane may show an unsigned-plugin warning; allow this plugin in the
    security settings if you block unsigned plugins.
@@ -539,7 +601,7 @@ Delete the config file to restore defaults.
 - **VNAV** enabled: small vertical-path correction plus FD pitch smoothing.
 - **VNAV smoothing** enabled: filters the FD pitch baseline when no path exists.
 - **Direct bank** enabled (`lnav_bank_direct=1`): absolute FD roll target,
-  25° cap, 6°/s slew, 0.08 s low-pass, 0.5 track-rate damping. Falls back to
+  25° cap, 3°/s bar slew, 0.08 s low-pass, 0.5 track-rate damping. Falls back to
   heading-direct when FD roll is not writable. `lnav_heading_direct=0` hands
   straight legs back to the FF757 and keeps the override RF-only;
   `lnav_rf_nav_override=0` uses the ±4° FD-roll path on RF;
@@ -553,15 +615,21 @@ Delete the config file to restore defaults.
 
 | Limit | Default |
 | --- | --- |
-| LNAV intercept (beyond `lnav_xtk_blend_nm`) | 30° |
-| LNAV direct intercept cap | 45° |
+| LNAV lateral accuracy | about **0.1 NM** steady offset on straight legs (0.05 NM not achievable), see Limitations |
+| Straight-leg CDI convergence | 10 deg/NM x CDI deviation, cap 6 deg (30 deg intercept / 45 deg direct cap apply only with `lnav_xtk_control_enable=1`) |
 | LNAV course error clamp | 60° |
-| LNAV bank for turn anticipation | 17° (≤180 KT) → 18° (≥260 KT) |
+| LNAV turn law (fly-by) | FD-led (`lnav_turn_mode=1`), planned bank 22°, 12 s lead, 5 s roll-out tail + 2° margin |
+| FD bar lead over the wings | ≤ 8° (`lnav_turn_fd_max_lead_deg`, 0 = off) |
+| Shallow-corner bank scale | `clamp(Δ/25°, 0.15, 1.0)` × planned bank |
+| Corner hold across a sequence | until 2° off the outbound course; distance guard `max(3 NM, 2.5 × radius)` |
+| LNAV fly-by arc guidance (`lnav_turn_mode=0` / RF) | tangent at the current radial + radial-error correction, clamp ±30°, look-ahead 1 NM |
+| LNAV leg-change bank freeze | 0.2 s |
+| LNAV bank for turn anticipation | 22° (`lnav_turn_bank_deg`, all speeds) |
 | RF roll-out lead | 3° of arc |
 | RF track damping | 0.35 × track error, max 10° |
 | RF bank feed-forward | `atan(V²/(gR))`; suppressed when its sign opposes the current course error |
 | Direct-bank limit | 25° |
-| Direct-bank slew | 6°/s |
+| Direct-bank slew | 3°/s (`lnav_bank_rate_deg_s`) |
 | Direct-bank filter / deadband | 0.08 s; 0.5° / 0.02 NM |
 | Direct-bank track-rate damping | 0.5° per °/s, max 6° |
 | VNAV pitch correction | ±2.5° |
@@ -618,6 +686,8 @@ Published datarefs (prefix `757lvnv/`):
 | `route_source` | int R | 0 none, 1 private `rteData`, 2 CDU LEGS page |
 | `route_legs`, `route_wpts` | int R | Route size |
 | `active_wpt`, `active_leg`, `next_leg` | int R | Active indices |
+| `route/first_lat`, `route/first_lon` | float R | First positioned waypoint of the route (0 when the route is invalid) |
+| `route/last_lat`, `route/last_lon` | float R | Last positioned waypoint of the route (0 when the route is invalid) |
 | `ap_mode`, `roll_mode`, `pitch_mode`, `vnav_phase` | int R | Raw FF757 values |
 | `ap_engaged`, `lnav_override` | int R | Detected state (`lnav_override` includes an RF override held by the plugin) |
 | `xtk_nm`, `distance_nm` | float R | Cross-track / distance |
@@ -654,8 +724,26 @@ Useful for DataRefTool, hardware bindings or a custom UI.
 - **CIFP not matched**: check the airport is within 60 NM, the CIFP file
   exists, and the status `CIFP:` line. A route starting mid-procedure needs at
   least the last two SID fixes to match.
-- **`NAV UNABLE RNP`**: `ANP(trk)` is a track-keeping proxy against our own path,
-  not the FMS GPS/IRS ANP; it monitors only and never commands.
+- **`NAV UNABLE RNP`**: ANP is measured against the path this plugin is flying
+  (radial error on an arc), not the FMS GPS/IRS ANP; it monitors only and never
+  commands. A brief self-clearing alert can appear when joining the route well
+  off-track, or at the leg switch right after a large turn.
+- **Straight leg does not return to the centreline / oscillates**: read `cdi=`
+  and `corr=` in the `LNAV servo` lines (`corr` should be about 10 x `cdi`).
+  Check `lnav_cdi_converge_enable=1` first; if convergence is too slow raise
+  `lnav_cdi_converge_gain_deg_per_nm` to 15; if it oscillates set it to 5, or
+  set `lnav_cdi_converge_enable=0` for pure heading hold.
+- **Turn reverses direction mid-arc**: include the 30 log lines before and after
+  the event (`CDU active` and `route:` lines included); `arc`, `rerr` and
+  `bankCmd` are the fields to look at. On an arc `base` must stay on the old leg
+  until the arc is finished and `note` ends with `(leg latch)`.
+- **Turn overshoots / rolls out late**: check `rerr` stays within ±0.3 NM and the
+  `fd`-to-`bank` gap stays within 8°. Roll out later with
+  `lnav_turn_fd_roll_out_margin_deg` +1; start the turn later with
+  `lnav_turn_fd_roll_in_lead_sec=8`.
+- **Full bank for a tiny correction**: make sure the version string contains
+  `fdlead`; with a small `tot` (<10°) the bank must scale down with the turn angle.
+  Include the log lines if it still asks for 22°.
 
 ### Build from source
 
@@ -700,8 +788,20 @@ the existing FF757 autopilot already consumes.
 
 ### Limitations and disclaimer
 
-- **Experimental.** Compiled and unit-tested, but not flight-tested in every
+- **Experimental.** Compiled and unit-tested (658 checks); the LNAV lateral
+  guidance has been flight-tested on one machine and four routes, not in every
   FF757 variant. Fly with a safety pilot or in a disposable session first.
+- **LNAV carries about 0.1 NM of error.** The straight-leg steady cross-track
+  offset is about **0.1 NM** (up to 0.2 NM in strong crosswinds, at high speed or
+  over long legs) and 0.2-0.3 NM during and just after a turn; it does not close
+  below 0.05 NM. The plugin leaves the FMS CDI loop alone
+  (`lnav_xtk_control_enable=0`), so the offset is only corrected indirectly by
+  the CDI convergence law, and the FMS `cdi` reads about half the reconstructed
+  cross-track. This is a design choice, not a pending bug.
+- Other known residuals: at high speed with a headwind the bank of a large turn
+  sits at the 25° cap (the plan radius comes from groundspeed, so this is
+  command saturation, not a tracking failure); brief self-clearing
+  `NAV UNABLE RNP` alerts. See [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
 - FF757 route datarefs are undocumented; CDI validation is the guardrail. If
   the private tree is missing, the CDU LEGS page is read instead (the scanner
   briefly pages the CDU and restores it).

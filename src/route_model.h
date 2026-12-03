@@ -23,6 +23,8 @@ struct RouteWaypoint {
     double lat = 0.0;
     double lon = 0.0;
     bool posValid = false;        // false when the ident could not be resolved
+    bool synthetic = false;       // coordinates rebuilt from CDU distance/course,
+                                  // not a fixed navdata fix (moves with the FMS)
     int altFt = INT_MIN;          // estimated / constraint altitude, if available
     bool altValid = false;
     AltConstraint altConstraint = AltAt;
@@ -60,6 +62,15 @@ struct RouteLeg {
     double rfEntryLat = 0.0;
     double rfEntryLon = 0.0;
     bool rfEntryValid = false;
+
+    // Inbound (true) course of the leg's own line.  With a start fix it is the
+    // fix-to-fix bearing; for the single-point first leg (the FF757 LEGS page
+    // starts at the active waypoint, so there is no start fix) it is the
+    // course printed on that row.  Only the single-point case consumes it: the
+    // sequencing gate uses it as a synthetic inbound so the corner at the
+    // first real waypoint is protected like any other.
+    bool inboundCourseValid = false;
+    double inboundCourseTrueDeg = 0.0;
 };
 
 struct RouteSnapshot {
