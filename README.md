@@ -33,7 +33,7 @@
 
 ### 功能概览
 
-- **精度（先读这条）**：这是叠加在机模自动驾驶上的增强层，横向精度**不是 FMS 级别**。直航段会有约 **0.1 NM** 的稳态横向偏差（大侧风、高速或长航段时可达 0.2 NM），转弯与出弯瞬间可到 0.2～0.3 NM；**0.05 NM 以内做不到**，`RNP 0.05` 的进近不要指望它。需要更高精度时请断开 LNAV 手动飞或改用机模自身引导。
+- **精度（先读这条）**：这是叠加在机模自动驾驶上的增强层，横向精度**不是 FMS 级别**。直航段会有约 **0.1 NM** 的稳态横向偏差（大侧风、高速或长航段时可达 0.2 NM）。
 - **RF 定半径弧段（CIFP-only）**：从 X-Plane `Custom Data/CIFP/<ICAO>.dat` 读取 ARINC 424 RF 航段（圆心、半径、左/右转、扫掠角），坐标由 nav database 解析。插件沿入弧航道带飞，弧上按“切线 + 径向修正”跟踪；RF 段完全绕过普通 LNAV 的路段锁存，避免弧后跳回旧腿。RF 坡度前馈带同帧方向一致性检查：当前馈符号与目标航向误差相反时（例如 IDBON），该帧不使用前馈，退回普通直滚。
 - **横向控制：直滚默认，航向直写兜底**：默认 `lnav_bank_direct=1`，插件写绝对 FD 滚转角（航迹误差 + 坡度前馈，限 25°），同时保留航向直写路径。FD 滚转不可写或直滚关闭时，回退到 `override_nav_heading=1` + `nav_steer_deg_mag` 航向直写（风补角 `hdg−trk` + 航迹阻尼，限 ±10°），同一时间只允许一个横向控制器。机模每帧把 override 清 0 属正常，插件会重新置位。`lnav_heading_direct=0` 时直飞段交还机模、override 只保留在 RF 段；`lnav_rf_nav_override=0` 让 RF 段退回 ±4° FD 滚转修正。
 - **LNAV 转弯（fly-by）：FD 主导的路径转弯**（`lnav_turn_mode=1`，默认）：坡度前馈按弧角淡入淡出（切点前 12 s 起淡入、弧末前 5 s 淡到 0），叠加对弧切线的航迹误差项；**FD 杆领先机翼不超过 8°**，稳态滚转约 1.6 °/s，杆不会被顶在 25° 限幅。计划坡度 22°、半径按地速算、弧与两段相切。浅弯按转角缩放坡度（`Δ/25°`，下限 15%），几度的航向修正不再用满坡度。**FMS 在弧上切腿时守住正在飞的角**，直到机翼对出站航向 2° 内才交还直航段律；前馈被方向检查丢掉时保持计划转向（不反向），目标航迹钳在出站航向（不过头）。`lnav_turn_mode=0` 恢复前馈律。
@@ -337,10 +337,7 @@ layer** on top of the aircraft's own autopilot.
 - **Accuracy (read this first)**: this is a supervisory layer over the model's
   autopilot, not an FMS-grade guidance system. Expect a steady cross-track
   offset of about **0.1 NM** on straight legs (up to 0.2 NM in strong
-  crosswinds, at high speed or over long legs) and 0.2-0.3 NM during and just
-  after a turn; it does **not** hold 0.05 NM, so do not rely on it for an
-  RNP 0.05 approach. Disconnect and hand-fly, or use the model's own guidance,
-  when that accuracy is required.
+  crosswinds, at high speed or over long legs) .
 - **RF constant-radius arcs (CIFP-only)**: geometry comes from X-Plane
   `Custom Data/CIFP/<ICAO>.dat` ARINC 424 RF rows (centre, radius, left/right,
   sweep); coordinates are resolved through the nav database. The plugin flies
