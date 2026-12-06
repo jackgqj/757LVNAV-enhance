@@ -62,15 +62,22 @@ struct Config {
     // (2026-12-02).  8 deg gives a steady ~1.6 deg/s roll with the bar just
     // ahead, like ToLiss (5-7 deg).  0 disables the limit.
     double lnavTurnFdMaxLeadDeg = 8.0;
-    // FD-led turn: seconds before the arc end at which the feed-forward has
-    // faded to zero.  The bank lags the FD bar by ~5 s.
-    double lnavTurnFdRollOutTailSec = 5.0;
+    // FD-led turn: roll-out.  The feed-forward weight follows the turn still
+    // to be flown: 1 while more than this many degrees remain, then
+    // proportional to the remainder.  Tying the roll-out to the remaining turn
+    // (instead of a window in arc degrees sized from the FD slew rate) is what
+    // stops the wings levelling before the corner is finished: the FF757
+    // unloads at ~1.0-1.2 deg/s, half the FD bar's rate.  8 deg keeps the full
+    // arc bank until the outbound course is 8 deg away.  Clamped to half the
+    // turn so a shallow corner still carries its full bank.
+    double lnavTurnFdRollOutErrDeg = 8.0;
     // FD-led turn: seconds of arc over which the feed-forward fades in.
     double lnavTurnFdRollInSec = 2.0;
-    // FD-led turn: roll-out.  The feed-forward fades out over (turn rate x
-    // arc bank / roll rate the autopilot sustains, plus this margin in
-    // degrees) so the aircraft rolls out ON the outbound course.
-    double lnavTurnFdRollOutMarginDeg = 2.0;
+    // FD-led turn: AP lag margin (seconds) added to the roll-in time when
+    // sizing the base lead, and held at full arc bank before the tangent
+    // point so the wings arrive banked.  ~3 s is the FF757 bank lag behind
+    // the FD bar.
+    double lnavTurnFdRollInLagSec = 3.0;
     // EXPERIMENTAL: use the RF ARC closed-loop tangent law on ordinary
     // fly-by arcs.  Look-ahead distance (NM) used by atan2(radialErr, L).
     // 0 disables it and restores the legacy inbound+swept-angle law.
@@ -188,14 +195,18 @@ struct Config {
     // bias alive at 0.05 NM so the residual keeps closing.  Lowered again to
     // 0.008 so the last hundredth closes and the status window reads 0.00.
     double lnavCdiConvergeMinNm = 0.008;
-    // Small, damped arc radial bank feedback.  guidance.cpp already applies
-    // radialCorrDeg to the target course, so this only adds a bounded
-    // correction (4 deg max by default) and backs off as the error closes.
-    // 1.2.49 used 8/8 undamped and hit the 25 deg limit, overshooting the
-    // arc.  Set gain to 0 for the plain 1.2.48 behaviour.
-    double lnavBankArcRadialGain = 4.0;
-    double lnavBankArcRadialDamp = 6.0;
-    double lnavBankArcRadialMaxDeg = 4.0;
+    // Arc radial bank feedback.  guidance.cpp already rotates the target
+    // course by the radial error, so this is a bounded bank trim on top and it
+    // backs off as the error closes.  4/6/4 was too soft to be felt: live
+    // 12-04 06:3x on an RF arc, 0.5 NM inside took 30 s to come back and the
+    // 0.9 NM entry error took over a minute.  8 deg/NM with damping and a 6 deg
+    // ceiling closes the 0.5 NM case in ~27 s; the 1.2.49 overshoot came from
+    // 8/8 without the rate term and without the |turnBank| - 0.5 limit that is
+    // in ArcRadialBankCorrectionDeg now.  Set gain to 0 for the plain 1.2.48
+    // behaviour.
+    double lnavBankArcRadialGain = 8.0;
+    double lnavBankArcRadialDamp = 8.0;
+    double lnavBankArcRadialMaxDeg = 6.0;
     double lnavBankMaxDeg = 25.0;
     // Freeze the direct-bank target briefly when the guidance leg changes.
     // The newly re-measured cross-track can otherwise flip the command sign
@@ -224,6 +235,26 @@ struct Config {
     // Mild track-rate damping: oppose a developing turn rate so a large
     // capture does not keep 25 deg of bank past the course.
     double lnavBankTrackRateDamp = 0.5;
+
+    // Rudder turn coordination (ruddercoord).  Opt-in, DEFAULT OFF: an additive
+    // bias on sim/cockpit2/controls/rudder_trim that drives sideslip beta to ~0
+    // during LNAV turns so the ND track-prediction line hugs the magenta arc.
+    // No override flags are set, so the FF757 AP roll/pitch, the yaw damper and
+    // the VNAV pitch-authority guard are untouched.  Command = kBank*bank +
+    // kBeta*beta + kRoll*rollRate (right bank/slip/roll -> right rudder),
+    // deadbanded, clamped to +/-max and slew-limited.  Trim is a ratio [-1,1].
+    bool enableRudderCoord = false;
+    double rudderCoordMax = 0.25;
+    double rudderCoordSlewPerSec = 0.4;
+    double rudderCoordKBank = 0.006;
+    double rudderCoordKBeta = 0.03;
+    double rudderCoordKRoll = 0.012;
+    // Arc-tracking assist (arcrudder): additive trim bias helping the bank
+    // hold the planned fly-by circle - rudder into the turn when outside
+    // (radial error > 0), out of it when inside, faded by the feed-forward
+    // weight and deadbanded at 0.05 NM.  Trim ratio units.
+    double rudderCoordArcK = 0.25;
+    double rudderCoordArcMax = 0.08;
 
     // RNP / ANP monitoring (Boeing 777 FMC logic).  RNP is the 95% lateral
     // accuracy requirement of the flight phase; ANP is the 95% estimate of
@@ -290,6 +321,25 @@ struct Config {
     // h_path) / tau.  tau = 1.5 min matches the B757 model in
     // b757_vnav_descent.py.  The legacy gain is used only if tau <= 0.
     double vnavPathTauMin = 1.5;
+
+    // Full-DES takeover, on by default since 1.2.63.  When enabled the plugin
+    // owns the pitch axis for the whole VNAV PTH descent using an absolute
+    // pitch command computed from the continuous profile's required VS via the
+    // physical inverse model (deg ~= VS / (1.767 * GS)), instead of the legacy
+    // frozen-baseline +/-2.5 deg augmenter.  Follow/hold only: it engages once
+    // the aircraft is descending (vs < -200 fpm) and never initiates a descent
+    // from cruise level.  VNAV SPD segments still pass through to the FF757.
+    // Forces the continuous profile backbone even when vnavPathProfile is off.
+    // Set 0 to restore the legacy augmenter without swapping the binary.
+    bool vnavDesTakeover = true;
+    // Takeover VS-error proportional feedback gain (inverse-model units).
+    double vnavTakeoverKp = 0.6;
+    // Takeover acceleration damping (seconds).
+    double vnavTakeoverKdSec = 1.0;
+    // Takeover level-flight pitch bias online estimator low-pass tau (seconds).
+    double vnavTakeoverBiasTauSec = 20.0;
+    // Takeover absolute pitch soft clamp (deg).
+    double vnavTakeoverMaxPitchDeg = 12.0;
 
     // Route cache
     // 0 disables the periodic timer; the default trigger is a visible LEGS

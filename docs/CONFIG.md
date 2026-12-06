@@ -31,9 +31,9 @@ lnav_turn_fd_k_track=2.5
 lnav_turn_fd_radial_lookahead_nm=2.0
 lnav_turn_fd_roll_in_lead_sec=12.0
 lnav_turn_fd_max_lead_deg=8.0
-lnav_turn_fd_roll_out_tail_sec=5.0
 lnav_turn_fd_roll_in_sec=2.0
-lnav_turn_fd_roll_out_margin_deg=2.0
+lnav_turn_fd_roll_in_lag_sec=3.0
+lnav_turn_fd_roll_out_err_deg=8.0
 lnav_max_bank_deg=25
 lnav_turn_bank_deg=22
 lnav_turn_bank_low_kt=180
@@ -68,6 +68,14 @@ lnav_bank_deadband_deg=0.5
 lnav_bank_deadband_nm=0.02
 lnav_bank_filter_tau_s=0.08
 lnav_bank_track_rate_damp=0.5
+enable_rudder_coord=0
+rudder_coord_max=0.25
+rudder_coord_slew_per_s=0.4
+rudder_coord_k_bank=0.006
+rudder_coord_k_beta=0.03
+rudder_coord_k_roll=0.012
+rudder_coord_arc_k=0.25
+rudder_coord_arc_max=0.08
 
 vnav_vs_gain=1.2
 vnav_accel_gain=0.0015
@@ -87,6 +95,11 @@ vnav_path_profile=0
 vnav_path_angle_deg=3
 vnav_path_dev_gain=0.6
 vnav_path_tau_min=1.5
+vnav_des_takeover=1
+vnav_takeover_kp=0.6
+vnav_takeover_kd_sec=1
+vnav_takeover_bias_tau_sec=20
+vnav_takeover_max_pitch_deg=12
 
 cdu_rescan_interval_s=0
 cdu_periodic_rescan=0
@@ -116,13 +129,13 @@ debug=0
 | `lnav_xtk_blend_nm` | Cross-track at which the small-offset homing hands over to the constant 30° capture | 2.5 nm default. Below it the aircraft flies at the fix (angle = atan(offset/distance), decaying as the offset closes); above it the constant capture applies, blended over ±0.4× this value. Raise it if long legs still show an early swing |
 | `lnav_turn_lead_factor` | Scales the fly-by arc radius (turn start lead) | **1.0 default** (was 1.4 before the `tolix-turn` branch). 1.0 = steady arc at the planned fly-by bank, tangent to both legs — exactly the arc the ND draws. >1 flies a wider, shallower arc that starts earlier; <1 flies a tighter, steeper arc that starts later |
 | `lnav_turn_mode` | Fly-by turn law selector | **1 default = FD-led path turn (ToLiss style)**. The FD target is a continuous function of the aircraft's position on the planned path: the curvature feed-forward fades in (starting `lnav_turn_fd_roll_in_lead_sec` before the tangent point) and out over a roll-out window, and track error against the arc tangent drives the rest. The FD bar leads the aircraft and the aircraft follows it, so roll timing comes from the path, not from the moment a turn zone is entered. **0 = legacy feed-forward** (the bank steps to the full arc bank at zone entry and the course target jumps by ~8°; the pre-branch law with `lnav_turn_bank_deg=17 / high=20` and lead factor 1.4) |
-| `lnav_turn_fd_k_track` | FD-led turn: bank per degree of track error against the arc tangent | **2.5 default**. Trims the roll-in lag within ~2 s of arc; 4.0 is no better |
+| `lnav_turn_fd_k_track` | FD-led turn: bank per degree of track error against the arc tangent (**mid-arc only** since 1.2.76) | **2.5 default**. Trims the roll-in lag within ~2 s of arc; 4.0 is no better. The lead and roll-out windows no longer use any track-error term (pure feed-forward schedule, 1.2.76 `+leadhold`): against the inbound/outbound course it fought the schedule — unloading the bank at the tangent point and pinning the roll-out at the limit |
 | `lnav_turn_fd_radial_lookahead_nm` | FD-led turn: look-ahead for `atan2(radialErr, L)` in the arc-tangent target | **2.0 NM default**. Keeps a 0.15 NM radial error at ~4° instead of the 8° step the 1 NM RF look-ahead produced at zone entry |
-| `lnav_turn_fd_roll_in_lead_sec` | FD-led turn: seconds before the tangent point at which the turn zone opens and the feed-forward starts to fade in | **12.0 default**. The bank must be established when the aircraft reaches the circle. The FF757 rolls at about 0.2°/s per degree of FD lead, so with the 8° lead limit the roll-in to 22° takes ~14 s: 12 s puts ~12° of bank on at the tangent point. The first branch build used 3 s (~1° at the tangent point, 0.33 NM outside the arc in the 06:2x flight) |
-| `lnav_turn_fd_roll_in_sec` | FD-led turn: seconds of arc over which the feed-forward fades in | **2.0 default**. With the FD bar limited to 3°/s a 22° bank takes ~7 s anyway, so this only shapes the first degrees |
+| `lnav_turn_fd_roll_in_lead_sec` | FD-led turn: seconds before the tangent point at which the turn zone opens and the feed-forward starts to fade in | **12.0 default = floor only**. Since 1.2.75 the effective lead is `max(this, |arc bank| / roll rate the FD lead limit sustains + lnav_turn_fd_roll_in_lag_sec)` (22° / 1.6°/s + 3 s ≈ 16.75 s): 12 s alone is shorter than the 13.75 s roll-in and left the wings at -2.8° at the tangent point (12-05 21:5x flight). The first branch build used 3 s (~1° at the tangent point, 0.33 NM outside the arc in the 06:2x flight) |
+| `lnav_turn_fd_roll_in_sec` | FD-led turn: seconds of arc over which the feed-forward fades in | **2.0 default = floor**. Since 1.2.75 the fade-in window is `max(this, leadSec - lnav_turn_fd_roll_in_lag_sec)`, so the weight reaches 1 before the tangent point instead of only at its end. With the FD bar limited to 3°/s a 22° bank takes ~7 s anyway, so this only shapes the first degrees |
+| `lnav_turn_fd_roll_in_lag_sec` | FD-led turn: AP lag margin (seconds) added to the roll-in lead; the feed-forward weight reaches 1 this many seconds before the tangent point and the bar holds the full arc bank over the last lag seconds | **3.0 default** (1.2.75, clamp 0-10). Makes the wings arrive at the planned arc bank at the cut (live 12-05: without it the wings were -2.8° at the tangent point of a 22° turn and the mid-arc bank pinned at the limit). Raise to 4-5 if the wings are still short of the arc bank at the cut; 0 removes the margin |
 | `lnav_turn_fd_max_lead_deg` | FD-led turn: the most the FD bar may lead the wings (either direction) while the arc owns the bank | **8° default**. The FF757 autopilot rolls at about 0.2°/s per degree of gap between FD bar and bank; without the limit the bar ran 12–15° ahead of the roll and pinned itself at the 25° limit (2026-12-02 flight). 8° gives a steady ~1.6°/s roll with the bar just ahead, like ToLiss (5–7°). Smaller = tighter follow but a slower roll-in and an earlier turn; **0 disables the limit** |
-| `lnav_turn_fd_roll_out_tail_sec` | FD-led turn: seconds before the arc end at which the feed-forward has faded to zero | **5.0 default**. The bank lags the FD bar by ~5 s, so the bar must be level before the arc ends or the aircraft rolls out late. 0 fades to zero exactly at the arc end |
-| `lnav_turn_fd_roll_out_margin_deg` | FD-led turn: extra degrees added to the roll-out window | **2.0 default**. The feed-forward fades out over (turn rate × arc bank ÷ roll rate the autopilot sustains, plus this margin) so the aircraft rolls out on the outbound course |
+| `lnav_turn_fd_roll_out_err_deg` | FD-led turn: degrees of turn still to be flown when the feed-forward starts to fade out | **8.0 default**. Roll-out follows the remaining turn, not the clock: the weight stays 1 until the outbound course is this close, then falls in proportion to the remainder. The FF757 unloads at ~1.0–1.2°/s, half the FD bar's rate, so an arc-position window (1.2.70–1.2.78) opened with ~25° still to fly and levelled the wings 9° short. Clamped to half the turn, so a shallow corner still carries its full bank. Raise it if the wings still level early, lower it if the turn overshoots the outbound |
 | `lnav_flyby_rf_lookahead_nm` | **EXPERIMENTAL** — use the RF ARC closed-loop tangent law on ordinary fly-by arcs (**legacy turn law, `lnav_turn_mode=0`, only**) | **1.0 NM default**. Steers `radialNow + dir*(90 + clamp(atan2(radialErr, L), ±30°))`, the same law the `RF ARC` branch uses; the legacy fly-by law is a fixed time-table (`inbound + swept angle`) that is open loop once the aircraft drifts off the circle. **The law itself is kept exactly as flight-tested** (smooth, well-tracked arcs); the one defect — a full-bank right roll on a left arc when the feed-forward direction check drops out — is fixed on the bank side: `ComputeBankTarget()` keeps the planned turn direction instead of falling through to the cross-track controller, and `BankLegHold` freezes the target on that transition. RF ARC legs are unaffected. Set **0** to restore the legacy law without rebuilding. The target course is clamped at the outbound course so the arc cannot over-turn (live 2026-11-29: a 90 deg turn commanded 108 deg and caused severe oscillation). Pre-experiment state is in `backup-v1.2.54/` |
 | `lnav_max_bank_deg` | Bank used to compute turn radius | Match your normal LNAV bank limit (25° default) |
 | `lnav_turn_bank_deg` | Bank assumed for the fly-by arc (radius = V²/(g·tan φ)) | **22° default** (`tolix-turn` branch; was 17°). 22° is the ToLiss steady bank measured on the TLS A346 (ZSHC HC604 → HC307, 75° left turn at 265 KT GS, 2026-12-02: R ≈ 2.1–2.2 NM). It must stay **below** `lnav_bank_max_deg` (25°): the roll-in lag can only be recovered with bank margin, and with 25° the aircraft flies 0.1–0.2 NM outside the planned circle. The value is scheduled towards `lnav_turn_bank_high_deg` as speed rises |
@@ -151,7 +164,7 @@ debug=0
 | `lnav_roll_rate_limit_deg_s` | FD roll correction slew rate | 3°/s default |
 | `lnav_roll_smoothing_tau_s` | FD roll baseline low-pass | 0.10 s default |
 | `lnav_bank_direct` | Direct FD bank command (RNAV1) | **1 default**. Writes an absolute FD roll target from track error + cross-track instead of a nav_steer heading. This keeps the bank up through a turn instead of rolling out early. Fly-by/RF feed-forward is used only when its sign agrees with the current target-course error and course trend (`ff=1` in `LNAV servo`; `ff=0` means it was rejected). Requires the legacy FD roll dataref to be writable; otherwise it falls back to heading-direct. Toggle with **LNAV bank direct (RNAV1)** |
-| `lnav_bank_k_track` | Bank per degree of track error | 1.4 default. Raise for a more aggressive turn (25° cap), lower if the aircraft S-turns |
+| `lnav_bank_k_track` | Bank per degree of track error (straight legs; since 1.2.76 no longer used in the FD-led roll-out window) | 1.4 default. Raise for a more aggressive turn (25° cap), lower if the aircraft S-turns |
 | `lnav_bank_k_xtk` | Bank per degree of cross-track look-ahead angle | 0.8 default. Look-ahead is `0.5 × distance` clamped 1.5–5 NM |
 | `lnav_xtk_control_enable` | Master switch for cross-track in the CONTROL chain | **0 = disabled by default** (set 1 to restore the legacy behaviour). With 0, `xtk` is removed from the desired-course intercept angle, the L1 look-ahead correction and the bank command; steering uses the leg course and the RF arc radial correction only. `xtk` is still reported in logs, datarefs and RNP/ANP monitoring, and the GPS CDI source is unaffected. Note: on a long straight leg the aircraft will no longer actively converge back onto the course line — it will hold the correct HEADING with a constant lateral offset |\n| `lnav_bank_max_deg` | Direct-bank command limit | 25° default; the FF757 AP's own bank limiter still applies |
 | `lnav_cdi_converge_enable` | Straight-leg course-line convergence from the FF757 / X-Plane GPS CDI | **1 (enabled) by default**, only while `lnav_xtk_control_enable=0`. Steers `lnav_cdi_converge_gain_deg_per_nm` per NM of CDI deviation (see that key) with the dot sign calibrated by `cdiSign_`, capped at `lnav_cdi_converge_max_deg`. Applied ONLY on straight legs (no fly-by arc, no turn zone) and only when the FMS CDI course agrees with our leg within 10 deg, so a sequencing jump onto another leg cannot inject a wrong correction. Set **0** for pure heading hold with a persistent lateral offset |\n| `lnav_cdi_converge_max_deg` | Cap on that CDI convergence angle | **6 deg default** (0..20). Much tighter than `lnav_max_intercept_deg=30`, so a large deviation cannot produce an abrupt S-turn |\n| `lnav_cdi_converge_gain_deg_per_nm` | Convergence gain of that CDI correction, per NM of deviation | **10 deg/NM default** (0..40). The correction is proportional to the deviation and does not depend on the distance to the fix, so the offset decays exponentially with a fixed e-fold distance of 57.3/gain NM (5.7 NM at 10) on a 50 NM leg as well as a 5 NM one. 0.2 NM -> 2 deg, 0.6 NM and beyond -> the 6 deg cap. **0 restores the earlier `atan2(lnav_gain * cdi / cdiDistance)` law**, which aims the aircraft at the fix: live 2026-11-29 it commanded only 0.1-0.4 deg at 20-50 NM and a 0.2-0.5 NM parallel offset persisted for 30+ NM. Raise to 15-20 for a firmer recapture, lower to 5 if the aircraft hunts about the line |\n| `lnav_cdi_converge_min_nm` | Deviation at which the CDI convergence law switches off | **0.015 NM default** (0..0.2). Was a hard-coded 0.05 NM inside the law, which is exactly the accuracy being asked for: at 0.05 NM the correction became 0 and the offset parked there. With the FMS `cdi` reading 0-0.03 NM while the true offset was 0.13 NM (live 2026-12-03, 40% of straight-leg frames) the parking point showed up as 0.1-0.2 NM. 0.015 NM keeps a 0.15 deg bias alive at 0.05 NM. The direct-bank deadband is also bypassed while a bias >= 0.2 deg is commanded, otherwise it levelled the wings and froze the offset |
@@ -164,6 +177,21 @@ debug=0
 | `lnav_bank_deadband_nm` | Cross-track deadband | 0.02 NM default |
 | `lnav_bank_filter_tau_s` | Direct-bank command low-pass | 0.08 s default; raise to 0.15–0.3 for smoother tracking in continuous turbulence, lower to 0.05 for crisper response |
 | `lnav_bank_track_rate_damp` | Track-rate damping | 0.5 default (degrees of bank per deg/s of track rate, capped at 6°). Trims bank as the turn rate develops so a large capture does not hold 25° past the course; raise to 1.2–1.5 for more damping, 0 to disable |
+
+### Rudder turn coordination (ruddercoord)
+
+Opt-in, **default off**.  Adds a small additive bias to `sim/cockpit2/controls/rudder_trim` during LNAV turns to drive sideslip (beta) to ~0 so the ND trend line hugs the magenta arc.  No override flag is set; the FF757 AP roll/pitch, the yaw damper and the VNAV pitch-authority guard are untouched.  Command = `k_bank*bank + k_beta*beta + k_roll*rollRate` (right bank / right slip / right roll rate -> right rudder), deadbanded, clamped and slew-limited.  Releases on trim-base drift, on the model fighting the write, on beta divergence, or when the AP/LNAV/airborne guards fail.  Trim is assumed to be a ratio [-1,1]; the start-up probe logs its native type/value.
+
+| Key | Meaning | Tuning |
+| --- | --- | --- |
+| `enable_rudder_coord` | Master switch for rudder turn coordination | **0 (off) default**. Set 1 to enable; with 0 the plugin writes no trim and behaves exactly as before |
+| `rudder_coord_max` | Hard cap on the trim bias (ratio) | 0.25 default (25% of trim authority). Raise if coordination is too weak, lower if the rudder feels abrupt |
+| `rudder_coord_slew_per_s` | Trim bias slew rate (ratio/s) | 0.4 default; limits how fast the bias moves so the trim never jumps |
+| `rudder_coord_k_bank` | Bank feedforward gain (trim ratio per deg of bank) | 0.006 default (25° bank -> 0.15). The steady-turn coordination term |
+| `rudder_coord_k_beta` | Sideslip feedback gain (trim ratio per deg of beta) | 0.03 default (5° slip -> 0.15). Drives beta toward zero; raise for tighter coordination |
+| `rudder_coord_k_roll` | Roll-rate feedforward gain (trim ratio per deg/s) | 0.012 default. Counters adverse yaw during roll-in; roll rate is an EMA of d(bank)/dt |
+| `rudder_coord_arc_k` | Arc-tracking assist gain (trim ratio per NM of radial error), since 1.2.77 `+arcrudder` | 0.25 default. Rudder into the turn when outside the planned fly-by circle, out of it when inside; faded by the turn feed-forward weight, 0.05 NM deadband. Raise (0.1-0.5) if the arc still bulges, lower if the rudder feels busy |
+| `rudder_coord_arc_max` | Hard cap on the arc assist alone (trim ratio) | 0.08 default (about a third of the 0.25 total bias budget). The assist still passes the shared `rudder_coord_max` clamp and slew |
 
 ### VNAV
 
@@ -184,9 +212,14 @@ debug=0
 | `vnav_speed_decel_factor_nm_per_10kt` | Deceleration lead: NM per 10 KT of slowdown | **1.0 default** (matches Boeing 777). A heavier aircraft can use 1.1–1.2; 0 disables the lead (forces the speed to be met exactly at the fix) |
 | `vnav_hard_250_below_ft` | FAR 250 KT ceiling altitude | **10000 ft default**. 0 disables the auto-enforcement |
 | `vnav_path_profile` | Zibo/777-style vertical profile | **0 default (opt-in)**. Builds one continuous idle descent path backwards from the last altitude constraint (E/D), with every constraint as a breakpoint; pitch follows the local gradient plus path deviation. When 0, or when the route has no usable descent (climb, no constraints, implausible gradient), the legacy next-altitude target logic is used unchanged |
-| `vnav_path_angle_deg` | Nominal idle path angle between constraints | **3.0° default** (≈318 ft/NM). Range 1–6° |
+| `vnav_path_angle_deg` | Base idle path angle between constraints | **3.0° default** (≈318 ft/NM). Range 1–6°. The angle actually used follows live groundspeed: `base + (GS − 300 kt) × 0.004`, clamped to 2.8–3.2°, low-passed over 15 s. 400 kt → 3.2°, 280 kt → 2.92°, 250 kt and below → 2.8° |
 | `vnav_path_dev_gain` | Legacy extra fpm per foot of path deviation | **0.6 default**, used only when `vnav_path_tau_min` is 0. Positive deviation (above path) adds descent; negative (below) reduces it |
 | `vnav_path_tau_min` | Path re-capture time constant τ | **1.5 min default**. Implements `ROD_cmd = ROD_path + (h_actual − h_path) / τ`, matching the original descent-rate study (1.5 min gives 0.667 fpm per foot); Use 1.0–2.0 for a firmer/gentler capture; 0 falls back to the legacy gain |
+| `vnav_des_takeover` | Full-DES takeover: the plugin owns pitch for the whole VNAV PTH descent with an absolute command | **1 default since 1.2.63** (set 0 to restore the legacy augmenter). Forces the continuous profile backbone (even when `vnav_path_profile=0`). Engages only once the aircraft is established in the descent (VS < −200 fpm); never initiates a descent from cruise level. Holds pitch continuously (no small-error FD PASS release), so no tug-of-war. VNAV SPD segments still pass through. Releases at before-TOD, MCP/past-E/D level-off (~1 s), climb, or approach (FF757 servos/artstab). The absolute target is `bias + reqVS/(1.767×GS) + feedback`, where bias is the online level-flight pitch (≈AoA). Set 0 to restore the legacy augmenter exactly |
+| `vnav_takeover_kp` | Takeover VS-error proportional feedback (inverse-model units) | **0.6 default** (0–2). The online pitch bias carries the trim/integral role; Kp only shapes the transient. Raise for a firmer VS capture, lower if it porpoises |
+| `vnav_takeover_kd_sec` | Takeover vertical-acceleration damping (seconds) | **1.0 default** (0–3). Opposes a developing VS rate to smooth the capture |
+| `vnav_takeover_bias_tau_sec` | Takeover level-flight pitch bias estimator low-pass τ (seconds) | **20 default** (2–120). The bias ≈ AoA is a gated measurement filter (`theta − VS/(1.767×GS)`), not an error integrator, so it cannot wind up. Lower to track speed/weight changes faster, higher for a steadier bias |
+| `vnav_takeover_max_pitch_deg` | Takeover absolute pitch soft clamp | **12° default** (3–20). The command is also hard-clamped to [−20, 25] and slew-limited by `vnav_rate_limit_deg_s` |
 
 **A/B altitude qualifiers:** `A` is a ceiling — the aircraft may not go above the displayed altitude +200 ft; `B` is a floor — it may not go below the displayed altitude −200 ft. A satisfied boundary is skipped; otherwise the displayed altitude is the target. The ±200 ft margin is fixed.
 
@@ -275,9 +308,10 @@ gate for vertical guidance.
 | VNAV `written=0` | Check `override_flightdir_ptch` and whether the legacy FD pitch is writable. Some builds may use a different servo path. |
 | Status note `cockpit2 FD read-only; legacy FD path` | The probe could not make the cockpit2 FD value stick. Legacy FD pitch is still written; if the aircraft uses only cockpit2, VNAV has no authority on that build. |
 | Cuts the turn / rolls in too early | FD-led mode: lower `lnav_turn_fd_roll_in_lead_sec` (8; 0 opens the zone at the tangent point but the slow FF757 roll then flies wide) or check that the aircraft really holds `lnav_turn_bank_deg`; legacy mode: lower `lnav_turn_lead_factor` (1.0 is the tangent point; 0.9 rolls in slightly later). Check that `lnav_max_bank_deg` matches the aircraft's bank limit. |
-| Flies wide of the arc / rolls in late | FD-led mode: raise `lnav_turn_fd_roll_in_lead_sec` (14–16) or `lnav_turn_fd_max_lead_deg` (10); the arc bank must stay below `lnav_bank_max_deg`. Legacy mode: raise `lnav_turn_lead_factor` slightly (1.0–1.2). |
+| Flies wide of the arc / rolls in late | FD-led mode: since 1.2.76 the lead and roll-out windows are pure feed-forward schedules (no track-error term); since 1.2.75 the lead auto-extends by `lnav_turn_fd_roll_in_lag_sec` (raise 3→4-5 if the wings are still short of the arc bank at the tangent point); otherwise raise `lnav_turn_fd_roll_in_lead_sec` (14–16) or `lnav_turn_fd_max_lead_deg` (10); the arc bank must stay below `lnav_bank_max_deg`. Legacy mode: raise `lnav_turn_lead_factor` slightly (1.0–1.2). |
 | FD bar runs far ahead of the roll (roll does not follow the FD) | FD-led mode: lower `lnav_turn_fd_max_lead_deg` (6); the bar then leads by at most that many degrees and the aircraft follows it. The roll-in becomes slower, so raise `lnav_turn_fd_roll_in_lead_sec` if the turn starts late. |
-| Overshoots the new course after the turn | FD-led mode: raise `lnav_turn_fd_roll_out_margin_deg`; legacy mode: raise `lnav_rollout_lead_deg`. |
+| Overshoots the new course after the turn | FD-led mode: lower `lnav_turn_fd_roll_out_err_deg` (roll-out starts earlier); legacy mode: raise `lnav_rollout_lead_deg`. |
+| Rolls the wings level before the corner is finished | FD-led mode: raise `lnav_turn_fd_roll_out_err_deg` (10–12); the weight then holds the arc bank until the outbound course is that close. Check the servo line: `w` must stay 1.00 until `rt` (remaining turn) is about the configured value |
 | Swings early on a long straight leg | Check the status note for `course from FMS`; if absent, the FMS course disagrees by more than 15° and the leg geometry is used. Raise `lnav_xtk_blend_nm` to delay the 30° capture further. |
 | S-turns on a straight leg | Decrease `lnav_max_intercept_deg` (CDI-only: decrease `lnav_gain`). |
 | VNAV porpoises | Increase `vnav_accel_gain`, decrease `vnav_vs_gain`, or increase `vnav_smoothing_tau_s`. |

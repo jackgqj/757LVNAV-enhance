@@ -109,6 +109,89 @@ int main() {
     CHECK(merged.procedureAssisted,
           "merged route is marked procedure-assisted");
 
+    // A CDU cache that starts on the runway reference (live ZULS 28R: index 0
+    // is RW10L, which no CIFP leg contains) names an active fix that cannot be
+    // mapped onto the procedure prefix.  Leaving the index at 0 selected leg 0,
+    // the single-point leg, so guidance stayed on ROUTE/SYNTH and the CIFP RF
+    // arcs were never flown.  The merged route must start on the first real leg.
+    RouteSnapshot fmsRwy;
+    fmsRwy.valid = true;
+    fmsRwy.sourceRoute = true;
+    RouteWaypoint rwy{};
+    rwy.id = "RW10L";
+    rwy.lat = 0.0;
+    rwy.lon = 1.0;
+    rwy.posValid = true;
+    fmsRwy.wpts.push_back(rwy);
+    for (const RouteWaypoint& w : fms.wpts) fmsRwy.wpts.push_back(w);
+    fmsRwy.legs.resize(fmsRwy.wpts.size());
+    for (int i = 0; i < static_cast<int>(fmsRwy.wpts.size()); ++i) {
+        fmsRwy.legs[static_cast<size_t>(i)] =
+            RouteLeg{0, i == 0 ? 0 : i - 1, i, false};
+    }
+    fmsRwy.wptCount = static_cast<int>(fmsRwy.wpts.size());
+    fmsRwy.legCount = static_cast<int>(fmsRwy.legs.size());
+    fmsRwy.activeWpt = 0;   // page 1 showed the runway reference
+    fmsRwy.activeId = "RW10L";
+    RouteSnapshot mergedRwy;
+    CHECK(ProcedureRouteBuilder::merge(fmsRwy, procRoute, mergedRwy),
+          "runway-reference active fix still merges with the procedure");
+    CHECK(mergedRwy.activeLeg == 1 && mergedRwy.activeWpt == 1,
+          "unmapped active fix starts on the first real leg, not the null leg");
+    CHECK(mergedRwy.legs[static_cast<size_t>(mergedRwy.activeLeg)].firstWpt !=
+              mergedRwy.legs[static_cast<size_t>(mergedRwy.activeLeg)].lastWpt,
+          "active leg after an unmapped fix has a real course");
+    CHECK(mergedRwy.activeId == "CCC" && mergedRwy.activeLeg < mergedRwy.legCount,
+          "unmapped active fix falls on the second prefix fix");
+
+    // The detector can match only the enroute transition of a SID (live ZULS:
+    // "DEP28L DUM27" starts at LS610) while the aircraft still has to fly the
+    // runway transition ahead of it.  Merge must keep those FMS legs: starting
+    // at the first common fix put the active leg ~5 NM ahead of an aircraft
+    // still turning and LNAV flew a circle trying to intercept it.
+    RouteSnapshot fmsLead;
+    fmsLead.valid = true;
+    fmsLead.sourceRoute = true;
+    auto addLead = [&](const char* id, double lat, double lon) {
+        RouteWaypoint w{};
+        w.id = id;
+        w.lat = lat;
+        w.lon = lon;
+        w.posValid = true;
+        fmsLead.wpts.push_back(w);
+    };
+    addLead("28R", 0.0, 0.9);   // runway reference, not a steerable fix
+    addLead("ZZ1", 0.0, 0.95);
+    for (const RouteWaypoint& w : fms.wpts) addLead(w.id.c_str(), w.lat, w.lon);
+    fmsLead.legs.resize(fmsLead.wpts.size());
+    for (int i = 0; i < static_cast<int>(fmsLead.wpts.size()); ++i) {
+        fmsLead.legs[static_cast<size_t>(i)] =
+            RouteLeg{0, i == 0 ? 0 : i - 1, i, false};
+    }
+    fmsLead.wptCount = static_cast<int>(fmsLead.wpts.size());
+    fmsLead.legCount = static_cast<int>(fmsLead.legs.size());
+    fmsLead.activeWpt = 1;   // flying towards ZZ1
+    fmsLead.activeId = "ZZ1";
+    RouteSnapshot mergedLead;
+    CHECK(ProcedureRouteBuilder::merge(fmsLead, procRoute, mergedLead),
+          "route with a lead-in still merges with the procedure");
+    CHECK(mergedLead.wpts.size() == 5 && mergedLead.wpts.front().id == "ZZ1",
+          "FMS lead-in legs ahead of the join are kept, runway reference dropped");
+    CHECK(mergedLead.activeId == "ZZ1" && mergedLead.activeLeg == 0,
+          "active fix inside the lead-in stays the active fix");
+    CHECK(mergedLead.wpts[1].id == "BBB" && mergedLead.wpts[2].id == "CCC",
+          "lead-in is followed by the procedure prefix");
+
+    fmsLead.activeWpt = 2;   // sequenced on to BBB
+    fmsLead.activeId = "BBB";
+    RouteSnapshot mergedLead2;
+    CHECK(ProcedureRouteBuilder::merge(fmsLead, procRoute, mergedLead2),
+          "lead-in route merges again after sequencing");
+    CHECK(mergedLead2.activeId == "BBB" && mergedLead2.activeLeg == 1,
+          "active index maps into the lead-in, not onto the null leg");
+    CHECK(mergedLead2.legs[1].firstWpt == 0 && mergedLead2.legs[1].lastWpt == 1,
+          "active leg over the lead-in has a real course");
+
     // RF arc geometry: a 90 deg right arc from (1,1) to (0,2) around (0,1),
     // radius one degree of latitude (60 NM).
     Procedure arc;

@@ -12,6 +12,7 @@
 #include "guidance.h"
 #include "log.h"
 #include "route_reader.h"
+#include "rudder_controller.h"
 #include "version.h"
 
 #include <algorithm>
@@ -112,6 +113,7 @@ struct SimRefs {
     XPLMDataRef ias = nullptr;
     XPLMDataRef mach = nullptr;
     XPLMDataRef rollAngleDeg = nullptr;
+    XPLMDataRef pitchAngleDeg = nullptr;
     XPLMDataRef onGround = nullptr;
     XPLMDataRef paused = nullptr;
     XPLMDataRef totalTime = nullptr;
@@ -137,6 +139,10 @@ struct SimRefs {
     XPLMDataRef apState = nullptr;
     XPLMDataRef overrideArtstab = nullptr;
     XPLMDataRef artstabPitch = nullptr;
+    // Rudder turn coordination: sideslip source and the additive trim bias
+    // target.  No override flag is used (see rudder_controller.h).
+    XPLMDataRef beta = nullptr;
+    XPLMDataRef rudderTrim = nullptr;
 
     XPLMDataRef gpsCourse = nullptr;
     XPLMDataRef gpsDist = nullptr;
@@ -183,6 +189,7 @@ struct SimRefs {
     bool overridePitchWritable = false;
     bool overrideRollWritable = false;
     bool overrideNavHeadingWritable = false;
+    bool rudderTrimWritable = false;
     bool ffAvionicsFound = false;
     bool ffDatarefsFound = false;
 };
@@ -303,6 +310,23 @@ double g_lastCockpit2RollCorrection = 0.0;
 float g_lastLegacyRollOut = 1.0e9f;
 double g_lastLegacyRollCorrection = 0.0;
 
+// Rudder turn coordination (ruddercoord).  Additive bias on rudder_trim only;
+// no override flags, so the FF757 AP roll/pitch and the VNAV pitch-authority
+// guard (which watches override_artstab / servos_on) are untouched.
+struct RudderCoordRuntime {
+    bool init = false;
+    double lastOut = 0.0;     // our previous additive trim contribution
+    double lastBank = 0.0;
+    double rollRate = 0.0;
+    bool rollRateInit = false;
+    double baseTrim = 0.0;    // recovered pilot/model trim
+    double divTimer = 0.0;    // seconds |beta| has been diverging
+    int fightCount = 0;       // consecutive write/readback mismatches
+};
+RudderCoordRuntime g_rudder;
+bool g_ownRudderTrim = false;
+double g_lastRudderLog = -1000.0;
+
 // The RF arc owns the nav target.  With override_nav_heading set, X-Plane's
 // nav controller flies our nav_steer heading instead of the model's course.
 // The FF757 v2 build resets the flag every frame; re-asserting it (rather than
@@ -376,6 +400,7 @@ struct Published {
     float vsErrorFpm = 0.0f;
     float vnavCorrectionDeg = 0.0f;
     float cdiXtkNm = 0.0f;
+    float rudderCoordRatio = 0.0f;
 
     std::vector<XPLMDataRef> refs;
 };
@@ -458,6 +483,7 @@ void RegisterPublished() {
     g_pub.refs.push_back(RegisterFloat("757lvnv/vs_error_fpm", &g_pub.vsErrorFpm));
     g_pub.refs.push_back(RegisterFloat("757lvnv/vnav_correction_deg", &g_pub.vnavCorrectionDeg));
     g_pub.refs.push_back(RegisterFloat("757lvnv/cdi_xtk_nm", &g_pub.cdiXtkNm));
+    g_pub.refs.push_back(RegisterFloat("757lvnv/rudder_coord_ratio", &g_pub.rudderCoordRatio));
 }
 
 void UnregisterPublished() {
@@ -493,6 +519,7 @@ void BindRefs() {
     g_refs.ias = Find("sim/cockpit2/gauges/indicators/airspeed_kts_pilot");
     g_refs.mach = Find("sim/flightmodel/misc/machno");
     g_refs.rollAngleDeg = Find("sim/cockpit2/gauges/indicators/roll_AHARS_deg_pilot");
+    g_refs.pitchAngleDeg = Find("sim/flightmodel/position/theta");
     g_refs.onGround = Find("sim/flightmodel/failures/onground_any");
     g_refs.paused = Find("sim/time/paused");
     g_refs.totalTime = Find("sim/time/total_flight_time_sec");
@@ -516,6 +543,8 @@ void BindRefs() {
     g_refs.apState = Find("sim/cockpit/autopilot/autopilot_state");
     g_refs.overrideArtstab = Find("sim/operation/override/override_artstab");
     g_refs.artstabPitch = Find("sim/joystick/artstab_pitch_ratio");
+    g_refs.beta = Find("sim/flightmodel/position/beta");
+    g_refs.rudderTrim = Find("sim/cockpit2/controls/rudder_trim");
 
     g_refs.gpsCourse = Find("sim/cockpit/radios/gps_course_degtm");
     g_refs.gpsDist = Find("sim/cockpit/radios/gps_dme_dist_m");
@@ -569,6 +598,8 @@ void BindRefs() {
         g_refs.overrideRoll && XPLMCanWriteDataRef(g_refs.overrideRoll);
     g_refs.overrideNavHeadingWritable =
         g_refs.overrideNavHeading && XPLMCanWriteDataRef(g_refs.overrideNavHeading);
+    g_refs.rudderTrimWritable =
+        g_refs.rudderTrim && XPLMCanWriteDataRef(g_refs.rudderTrim);
 
     g_refs.ffAvionicsFound = g_refs.apMode || g_refs.rollMode || g_refs.pitchMode ||
                              g_refs.vnavPhase || g_refs.airnavDtk;
@@ -587,6 +618,8 @@ void BindRefs() {
     g_lastLegacyRollCorrection = 0.0;
     g_rollFilterInit = false;
     g_ownRollOverride = false;
+    g_rudder = RudderCoordRuntime{};
+    g_ownRudderTrim = false;
 }
 
 std::string ReadAircraftPath() {
@@ -697,6 +730,18 @@ void ReadAircraftState(double dt) {
     g_state.vsFpm = RdF(g_refs.vhInd);
     g_state.iasKts = RdF(g_refs.ias);
     g_state.fdRollDeg = RdF(g_refs.fdRollCockpit2, 0.0f);
+    g_state.bankDeg = RdF(g_refs.rollAngleDeg, 0.0f);
+    if (!Finite(g_state.bankDeg)) g_state.bankDeg = 0.0;
+    g_state.betaDeg = RdF(g_refs.beta, 0.0f);
+    if (!Finite(g_state.betaDeg)) g_state.betaDeg = 0.0;
+    // Pitch attitude (theta) for the VNAV takeover absolute-pitch bias estimator.
+    if (g_refs.pitchAngleDeg) {
+        const float theta = RdF(g_refs.pitchAngleDeg, NAN);
+        if (Finite(theta) && std::abs(theta) < 90.0f) {
+            g_state.pitchDeg = theta;
+            g_state.pitchDegValid = true;
+        }
+    }
 
     if (!Finite(g_state.trackTrueDeg)) g_state.trackTrueDeg = 0.0;
     if (!Finite(g_state.gsKts)) g_state.gsKts = 0.0;
@@ -1005,6 +1050,88 @@ bool WriteFdPitch(double correctionDeg, double dt, bool authority) {
     return true;
 }
 
+// Absolute FD pitch write for the full-DES takeover.  Unlike WriteFdPitch (which
+// adds a small correction to the FF757's frozen baseline), this writes a complete
+// pitch target computed by the guidance from the descent path, so the plugin truly
+// owns the pitch axis.  Reuses the same override / legacy / cockpit2 plumbing.
+bool WriteFdPitchAbsolute(double targetDeg, double dt) {
+    if (!g_refs.fdPitchLegacy || !g_refs.fdPitchLegacyWritable) {
+        g_status.pitchWritten = false;
+        g_vnav.note = "legacy FD pitch dataref is not writable";
+        return false;
+    }
+    if (!g_refs.fdPitchCockpit2) {
+        g_status.pitchWritten = false;
+        g_vnav.note = "independent FD pitch baseline missing";
+        return false;
+    }
+
+    // Bumpless seed: on the first frame start from the current FD command (the
+    // cockpit2 value is still the FF757's here) or the aircraft pitch, then slew
+    // toward the target so the FD bar never steps.
+    if (!g_filterInit) {
+        float seed = ReadFdPitchBaseline();
+        if (!Finite(seed)) seed = static_cast<float>(g_state.pitchDeg);
+        if (!Finite(seed)) seed = 0.0f;
+        g_filteredBaseline = seed;
+        g_lastPitchOut = seed;
+        g_lastBaseline = seed;
+        g_filterInit = true;
+    }
+
+    double target = clampd(targetDeg, -g_config.vnavTakeoverMaxPitchDeg,
+                           g_config.vnavTakeoverMaxPitchDeg);
+    target = clampd(target, -20.0, 25.0);
+    const double maxRate = g_config.vnavRateLimitDegPerSec * std::max(dt, 0.001);
+    double out = g_lastPitchOut + clampd(target - g_lastPitchOut, -maxRate, maxRate);
+    out = clampd(out, -20.0, 25.0);
+
+    if (g_refs.overridePitch && g_refs.overridePitchWritable) {
+        if (XPLMGetDatai(g_refs.overridePitch) == 0) {
+            XPLMSetDatai(g_refs.overridePitch, 1);
+            g_ownPitchOverride = true;
+        } else if (g_ownPitchOverride) {
+            XPLMSetDatai(g_refs.overridePitch, 1);
+        }
+    }
+
+    XPLMSetDataf(g_refs.fdPitchLegacy, static_cast<float>(out));
+
+    // Probe cockpit2 writability once.  Unconditional in absolute mode: the
+    // target may be small, so the legacy |correction|>0.1 trigger would not fire.
+    if (g_refs.fdPitchCockpit2) {
+        if (!g_cockpit2ProbeDone) {
+            const float probe = static_cast<float>(out + 0.25);
+            XPLMSetDataf(g_refs.fdPitchCockpit2, probe);
+            const float readback = XPLMGetDataf(g_refs.fdPitchCockpit2);
+            g_cockpit2Writable = Finite(readback) &&
+                                 std::abs(readback - probe) < 0.05f;
+            g_cockpit2ProbeDone = true;
+            if (!g_cockpit2Writable) {
+                g_vnav.note = "cockpit2 FD is read-only; legacy FD only";
+            }
+        }
+        if (g_cockpit2Writable) {
+            XPLMSetDataf(g_refs.fdPitchCockpit2, static_cast<float>(out));
+        }
+    }
+
+    // Read-back fix: absolute mode does not use the baseline to compute the
+    // target, so record zero correction; ReadFdPitchBaseline's subtract becomes a
+    // no-op and cannot pollute a later legacy re-capture.
+    g_lastCockpit2RawOut = static_cast<float>(out);
+    g_lastCockpit2Correction = 0.0;
+    g_lastBaseline = out;
+    g_lastPitchOut = out;
+    g_lastPitchWriteTime = XPLMGetElapsedTime();
+    ++g_pitchWriteCount;
+    // Leave the frozen-baseline authority mechanism free for a later legacy capture.
+    g_pitchAuthorityInit = false;
+
+    g_status.pitchWritten = true;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // FD roll writing (LNAV target-level augmentation)
 
@@ -1068,6 +1195,123 @@ void ClearNavHeadingOverride() {
     }
     g_ownNavHeadingOverride = false;
     g_headingDirectLogged = false;
+}
+
+// Remove our additive rudder-trim bias, restoring the base (pilot/model) trim.
+// No override flag exists for this channel, so release is just writing the
+// base back and clearing the runtime state.
+void ClearRudderOverride() {
+    if (g_ownRudderTrim && g_refs.rudderTrim && g_refs.rudderTrimWritable) {
+        XPLMSetDataf(g_refs.rudderTrim, static_cast<float>(g_rudder.baseTrim));
+    }
+    g_ownRudderTrim = false;
+    g_rudder = RudderCoordRuntime{};
+    g_pub.rudderCoordRatio = 0.0f;
+}
+
+// Independent rudder turn-coordination write.  Additive bias on rudder_trim
+// only; never touches the RF/FD/bank/pitch channels or any override flag.
+bool WriteRudderCoord(double dt) {
+    if (!g_config.enabled || !g_config.enableRudderCoord ||
+        !g_refs.rudderTrim || !g_refs.rudderTrimWritable ||
+        !g_state.apEngaged || !g_lnav.active || g_state.onGround) {
+        ClearRudderOverride();
+        return false;
+    }
+    // cockpit2 controls trim is a ratio [-1,1].
+    const double trimLimit = 1.0;
+    const double bank = g_state.bankDeg;
+    const double beta = g_state.betaDeg;
+
+    g_rudder.rollRate = RudderCoordRollRate(bank, g_rudder.lastBank, dt,
+                                            g_rudder.rollRate, 0.15,
+                                            g_rudder.rollRateInit);
+    g_rudder.rollRateInit = true;
+    g_rudder.lastBank = bank;
+
+    const double readTrim = RdF(g_refs.rudderTrim, 0.0f);
+    if (!g_rudder.init) {
+        g_rudder.baseTrim = std::clamp(static_cast<double>(readTrim),
+                                       -trimLimit, trimLimit);
+        g_rudder.lastOut = 0.0;
+        g_rudder.init = true;
+    } else {
+        const double newBase = RudderRecoverBase(readTrim, g_rudder.lastOut,
+                                                 trimLimit);
+        // Drift guard: a large jump in the recovered base means the model
+        // reset or overwrote the trim between frames - release rather than
+        // accumulate a wrong bias.
+        if (std::abs(newBase - g_rudder.baseTrim) > 0.5) {
+            Logf("RUDDER coord released: trim base drift (%.3f -> %.3f)",
+                 g_rudder.baseTrim, newBase);
+            ClearRudderOverride();
+            return false;
+        }
+        g_rudder.baseTrim = newBase;
+    }
+
+    const double raw = RudderCoordRaw(bank, beta, g_rudder.rollRate,
+                                      g_config.rudderCoordKBank,
+                                      g_config.rudderCoordKBeta,
+                                      g_config.rudderCoordKRoll);
+    // Arc-tracking assist: only on a synthetic fly-by arc (RF legs leave
+    // flybyArcActive false, so their rudder behaviour is untouched).
+    double assist = 0.0;
+    if (g_lnav.flybyArcActive && g_lnav.turnBankValid) {
+        assist = RudderArcAssistTrim(g_lnav.turnBankDeg, g_lnav.turnRadialErrNm,
+                                     g_lnav.turnFeedForwardWeight,
+                                     g_config.rudderCoordArcK,
+                                     g_config.rudderCoordArcMax);
+    }
+    const double out = RudderCoordSlewClamp(raw + assist, g_rudder.lastOut, dt,
+                                            g_config.rudderCoordMax,
+                                            g_config.rudderCoordSlewPerSec);
+    const double total = std::clamp(g_rudder.baseTrim + out,
+                                    -trimLimit, trimLimit);
+    XPLMSetDataf(g_refs.rudderTrim, static_cast<float>(total));
+
+    // Readback verification: if the model is fighting our write, release.
+    const float readback = XPLMGetDataf(g_refs.rudderTrim);
+    if (Finite(readback) && std::abs(readback - total) > 0.05) {
+        if (++g_rudder.fightCount >= 5) {
+            Logf("RUDDER coord released: model fighting trim (%.3f != %.3f)",
+                 static_cast<double>(readback), total);
+            ClearRudderOverride();
+            return false;
+        }
+    } else {
+        g_rudder.fightCount = 0;
+    }
+
+    // Divergence fail-safe: |beta| beyond 8 deg sustained for ~2 s.
+    if (std::abs(beta) > 8.0) {
+        g_rudder.divTimer += dt;
+        if (g_rudder.divTimer > 2.0) {
+            Logf("RUDDER coord released: beta diverging (%+.1f deg)", beta);
+            ClearRudderOverride();
+            return false;
+        }
+    } else {
+        g_rudder.divTimer = 0.0;
+    }
+
+    g_rudder.lastOut = out;
+    g_ownRudderTrim = true;
+    g_pub.rudderCoordRatio = static_cast<float>(out);
+
+    const double now = XPLMGetElapsedTime();
+    if (now - g_lastRudderLog > 2.0) {
+        g_lastRudderLog = now;
+        Logf("RUDDER coord: bank=%+.1f beta=%+.2f rollRate=%+.2f raw=%+.3f "
+             "assist=%+.3f rerr=%+.2f w=%.2f out=%+.3f base=%+.3f trimRead=%.3f "
+             "ovrArtstab=%d servos=%d div=%.1f fight=%d",
+             bank, beta, g_rudder.rollRate, raw, assist,
+             g_lnav.turnRadialErrNm, g_lnav.turnFeedForwardWeight, out,
+             g_rudder.baseTrim, static_cast<double>(readTrim),
+             RdI(g_refs.overrideArtstab, 0), RdI(g_refs.servosOn, 1),
+             g_rudder.divTimer, g_rudder.fightCount);
+    }
+    return true;
 }
 
 bool WriteFdRoll(double correctionDeg, double dt) {
@@ -1149,6 +1393,14 @@ bool WriteFdRoll(double correctionDeg, double dt) {
 // ---------------------------------------------------------------------------
 // direct bank (RNAV1 experiment)
 
+// Course-intercept trim allowed on an RF arc.  There the desired course is
+// already rotated away from the tangent by guidance (atan2(radialErr, 1 nm),
+// up to 30 deg), so this trim IS the capture drive; the +/-4 deg clamp that is
+// right for a fly-by corner starved it.  Live 12-04 06:3x, 0.5 NM inside:
+// 0.42 * 26 deg wanted 11 deg of extra bank and got 4, so the aircraft needed
+// 30 s to come back.  The term fades out with the error, so it cannot wind up.
+constexpr double kRfCaptureTrimMaxDeg = 10.0;
+
 double ComputeBankTarget(double dt) {
     static bool s_arcRateInit = false;
     static double s_lastArcRadialErr = 0.0;
@@ -1174,10 +1426,31 @@ double ComputeBankTarget(double dt) {
         // target course was 83 (left error) but the RF feed-forward was +21
         // (right); the trend check alone missed it when the trend state reset
         // across the route/RF transition.
+        //
+        // Hysteresis, because a bare 2 deg gate flapped: on an RF arc the
+        // aircraft tracking 1-2 deg either side of the tangent crossed the gate
+        // every few frames, and each crossing switched between the arc law
+        // (turnBank + radial) and the straight-leg cross-track law - 26 deg
+        // apart at SS303.  Live 12-03 21:4x, leg LS608->LS610: 10 s at track
+        // 17.4 with bankCmd stepping -4.2 -> +21.2 and the bar rate-limited
+        // behind it, which is the reported "heading stuck on the RF arc".
+        // Direction consistency is judged against the ARC TANGENT, not the
+        // rotated target.  On an RF arc the target is deliberately rotated
+        // against the turn whenever the aircraft is inside the circle, and
+        // reading that as "the bank points the wrong way" dropped the arc
+        // feed-forward for whole legs: live 12-04 17:0x, 26 frames of
+        // LS803->LS602 at ff=0, where the +/-4 deg fallback law held a steady
+        // 0.3 NM offset it could never close.  A real direction error (IDBON)
+        // still shows up against the tangent.
         const double ffTrackErr =
             normalize180(g_lnav.desiredCourseMagDeg - trackMag);
-        if (std::abs(ffTrackErr) > 2.0 &&
-            ffTrackErr * g_lnav.turnBankDeg < 0.0) {
+        const double ffGateErr =
+            (g_lnav.source == "RF ARC" && g_lnav.arcTangentValid)
+                ? normalize180(g_lnav.arcTangentMagDeg - trackMag)
+                : ffTrackErr;
+        const double dropDeg = g_bankFeedForwardUsed ? 2.0 : 0.5;
+        if (std::abs(ffGateErr) > dropDeg &&
+            ffGateErr * g_lnav.turnBankDeg < 0.0) {
             useFeedForward = false;
         }
 
@@ -1203,20 +1476,36 @@ double ComputeBankTarget(double dt) {
                        g_lnav.flybyArcActive && g_lnav.turnBankValid;
     double bank = 0.0;
     if (fdArc) {
-        const double trackErr =
-            normalize180(g_lnav.desiredCourseMagDeg - trackMag);
         if (g_lnav.turnRollOut) {
-            // Roll-out window: the reference is already the outbound course,
-            // so use the straight-leg capture law plus the fading
-            // feed-forward.  Both terms fall together and the hand-over to the
-            // outbound leg at the arc end is continuous.
-            bank = g_config.lnavBankKTrack * trackErr +
-                   g_lnav.turnFeedForwardWeight * g_lnav.turnBankDeg;
+            // Roll-out: the weight now follows the turn still to be flown
+            // (1 until lnav_turn_fd_roll_out_err_deg, then proportional), so
+            // the command only fades once the outbound course is close.  The
+            // straight-leg capture term (lnavBankKTrack x track error against
+            // the outbound course) stays out of this branch: with ~20 deg of
+            // error still showing it pinned the command at the bank limit for
+            // the first half of the window (live 12-05 NINAS arc 62-73 of
+            // 90.3: w 0.99->0.50, bankCmd -25 throughout, bank -19.6->-25).
+            bank = g_lnav.turnFeedForwardWeight * g_lnav.turnBankDeg;
+        } else if (g_lnav.turnLeadIn) {
+            // Lead window: schedule plus a hold on same-sign bank already
+            // established, plus the SAME-SIGN track-error term only
+            // (FdTurnLeadBankDeg).  An entry still intercepting the inbound
+            // line must converge before the tangent point (live 12-06 NINAS:
+            // the schedule-only lead left 20 deg of intercept error, the
+            // aircraft crossed the line after the tangent and bulged outside
+            // the arc).  The opposite-sign error (pre-roll deviation) stays
+            // excluded: the old ungated k_track term unloaded the command at
+            // the tangent point (live 12-05 NINAS: bankCmd -9.6, wings -9.7
+            // instead of -22).
+            bank = FdTurnLeadBankDeg(
+                g_lnav.turnFeedForwardWeight, g_lnav.turnBankDeg,
+                RdF(g_refs.rollAngleDeg, 0.0),
+                normalize180(g_lnav.desiredCourseMagDeg - trackMag),
+                g_config.lnavTurnFdKTrack, g_config.lnavBankMaxDeg,
+                kFdTurnLeadInterceptMaxDeg);
         } else {
-            // Mid-arc (and the lead window before the tangent point, where
-            // the reference is the inbound course): tangent tracking.  No
-            // track-rate damping here: the turn rate is the point, not
-            // something to oppose.
+            // Mid-arc: tangent tracking.  No track-rate damping here: the
+            // turn rate is the point, not something to oppose.
             bank = FdTurnArcBankDeg(
                 g_lnav.turnFeedForwardWeight, g_lnav.turnBankDeg,
                 g_lnav.desiredCourseMagDeg, trackMag,
@@ -1239,8 +1528,10 @@ double ComputeBankTarget(double dt) {
         // correction; the arc geometry (radial correction) handles the path.
         const double trackErr =
             normalize180(g_lnav.desiredCourseMagDeg - trackMag);
+        const double trimMax =
+            g_lnav.source == "RF ARC" ? kRfCaptureTrimMaxDeg : 4.0;
         const double corr = clampd(0.3 * g_config.lnavBankKTrack * trackErr,
-                                   -4.0, 4.0);
+                                   -trimMax, trimMax);
         // Close the loop on the planned arc.  The radial error grows whenever
         // the aircraft falls outside the fly-by circle; without this term the
         // bank stayed at the shallow feed-forward value until the arc was
@@ -1269,26 +1560,36 @@ double ComputeBankTarget(double dt) {
     }
 
     // EXPERIMENTAL RF-style fly-by law: if the direction-consistency checks
-    // above dropped the feed-forward while the aircraft is still on a
-    // planned fly-by arc, do NOT fall through to the normal cross-track
-    // controller (see ArcFeedForwardFallbackDeg).  Gated on the experiment
-    // so lookahead=0 restores the exact 1.2.54 behaviour; RF ARC legs set
-    // flybyArcActive=false and are unaffected.
-    if (!fdArc && !useFeedForward && g_lnav.flybyArcActive &&
-        g_config.lnavFlybyRfLookaheadNm > 0.0) {
+    // above dropped the feed-forward while the aircraft is still on a planned
+    // arc, do NOT fall through to the normal cross-track controller (see
+    // ArcFeedForwardFallbackDeg).  Gated on the experiment for fly-by arcs so
+    // lookahead=0 restores the exact 1.2.54 behaviour.
+    //
+    // RF ARC legs need this too, and unconditionally: there the arc law is the
+    // only law that holds the turn, while the straight-leg law reads a
+    // one-degree lead as "turn back" and commands the opposite bank.  Live
+    // 12-03 21:4x on LS608->LS610, bankCmd stepped -4.2 -> +21.2 every time the
+    // gate crossed, the bar crawled back at 3 deg/s and the track sat at 17 deg
+    // for ten seconds.
+    const bool onPlannedArc = g_lnav.flybyArcActive || g_lnav.turnBankValid;
+    const bool arcFallbackEnabled =
+        g_lnav.flybyArcActive ? (g_config.lnavFlybyRfLookaheadNm > 0.0) : true;
+    if (!fdArc && !useFeedForward && onPlannedArc && arcFallbackEnabled) {
         const double arcTrackErr =
             normalize180(g_lnav.desiredCourseMagDeg - trackMag);
         g_bankDampInit = false;
         g_lastBankTrackMag = trackMag;
         return ArcFeedForwardFallbackDeg(
             g_lnav.turnBankDeg, arcTrackErr,
-            g_config.lnavBankKTrack, g_config.lnavBankMaxDeg);
+            g_config.lnavBankKTrack, g_config.lnavBankMaxDeg,
+            g_lnav.source == "RF ARC" ? kRfCaptureTrimMaxDeg : 4.0);
     }
 
     if (!fdArc) {
         const double xtkForBank = ControlXtkNm(
             g_postArcXtkSuppress.xtk(g_lnav.xtkNm, g_lnav.flybyArcActive),
-            g_config.lnavXtkControlEnable > 0.0);
+            g_config.lnavXtkControlEnable > 0.0,
+            g_lnav.xtkSafetyNetActive);
         const double trackErr =
             normalize180(g_lnav.desiredCourseMagDeg - trackMag);
         bank = ComputeBankCommandDeg(
@@ -1707,6 +2008,7 @@ void ToggleEnabled() {
         ClearPitchOverride();
         ClearRollOverride();
         ClearNavHeadingOverride();
+        ClearRudderOverride();
     }
     SaveConfig();
     UpdateMenuChecks();
@@ -1719,6 +2021,7 @@ void ToggleLnav() {
     if (!g_config.enableLnav) {
         ClearRollOverride();
         ClearNavHeadingOverride();
+        ClearRudderOverride();
     }
     SaveConfig();
     UpdateMenuChecks();
@@ -1785,6 +2088,7 @@ void ToggleBankDirect() {
 void ReloadConfig() {
     g_config.load(ConfigPath());
     g_config.clampValues();
+    if (!g_config.enableRudderCoord) ClearRudderOverride();
     g_routeReader.setRescanInterval(g_config.cduPeriodicRescan
                                         ? g_config.cduRescanIntervalSec
                                         : 0.0);
@@ -2344,6 +2648,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
             ClearPitchOverride();
             ClearRollOverride();
             ClearNavHeadingOverride();
+            ClearRudderOverride();
             g_status.message = "Simulator paused";
             return -1.0f;
         }
@@ -2369,6 +2674,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
             ClearPitchOverride();
             ClearRollOverride();
             ClearNavHeadingOverride();
+            ClearRudderOverride();
             g_guidance.reset();
             g_lastVsFpm = 0.0;
             g_vsAccel = 0.0;
@@ -2599,8 +2905,8 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  "xtk=%+.2f dist=%.1f corr=%+.2f cmd=%.1f prev=%.1f "
                  "damp=%+.2f l1=%+.2f ovr=%d fmsDot=%+.3f turn=%.0f "
                  "bank=%+.1f bankCmd=%+.1f fd=%+.1f tb=%d/%.1f ff=%d tz=%d rem=%.1f tan=%.1f arc=%.1f rerr=%+.2f cdi=%+.2f "
-                 "w=%.2f tot=%.1f ro=%d "
-                 "active=%d next=%d",
+                 "w=%.2f tot=%.1f ro=%d rt=%.1f "
+                 "active=%d next=%d leg=%d ref=%d net=%d",
                  g_lnav.source.c_str(), trackMag, g_lnav.baseCourseMagDeg,
                  g_lnav.desiredCourseMagDeg, g_lnav.xtkNm, g_lnav.distanceNm,
                  g_lnav.correctionDeg, g_lastNavSteerCmd,
@@ -2615,8 +2921,9 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  g_lnav.turnArcDeg, g_lnav.turnRadialErrNm,
                  g_lnav.cdiCorrectionNm,
                  g_lnav.turnFeedForwardWeight, g_lnav.turnArcTotalDeg,
-                 g_lnav.turnRollOut ? 1 : 0,
-                 g_lnav.activeWpt, g_lnav.nextLeg);
+                 g_lnav.turnRollOut ? 1 : 0, g_lnav.turnRemainingDeg,
+                 g_lnav.activeWpt, g_lnav.nextLeg, g_lnav.activeLeg,
+                 g_lnav.refusedLeg, g_lnav.xtkSafetyNetActive ? 1 : 0);
         }
 
         bool pitchWritten = false;
@@ -2644,6 +2951,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                     Logf("VNAV pitch released: FF757 owns pitch (servos/artstab)");
                 }
                 ClearPitchOverride();
+                g_guidance.releaseVnavTakeover();
                 g_status.pitchWritten = false;
                 g_vnav.note += " | FF757 servos/artstab owns pitch";
             } else {
@@ -2653,8 +2961,9 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
             // the FF757 takes pitch back, we take it again - the visible
             // tug-of-war during DES.  Release needs ~2 s of continuous
             // inactivity (40 frames at the 20 Hz flight loop).
-            const bool wantPriority = g_config.vnavPriority && g_vnav.active &&
-                                      g_vnav.pathBased && !g_vnav.passThrough;
+            const bool wantPriority = (g_config.vnavPriority || g_vnav.takeover) &&
+                                      g_vnav.active && g_vnav.pathBased &&
+                                      !g_vnav.passThrough;
             if (wantPriority) {
                 if (!g_vnavPriority && !g_vnavPriorityLogged) {
                     g_vnavPriorityLogged = true;
@@ -2680,8 +2989,13 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                 ClearPitchOverride();
                 g_status.pitchWritten = false;
             } else if (g_vnav.active) {
-                pitchWritten = WriteFdPitch(g_vnav.correctionDeg, dt, g_vnavPriority);
-                if (g_vnavPriority) g_vnav.note += " | plugin pitch priority";
+                if (g_vnav.takeover) {
+                    pitchWritten = WriteFdPitchAbsolute(g_vnav.pitchTargetDeg, dt);
+                    g_vnav.note += " | DES takeover (absolute pitch)";
+                } else {
+                    pitchWritten = WriteFdPitch(g_vnav.correctionDeg, dt, g_vnavPriority);
+                    if (g_vnavPriority) g_vnav.note += " | plugin pitch priority";
+                }
             } else if (g_config.enableVnavSmoothing) {
                 pitchWritten = WriteFdPitch(0.0, dt, false);
                 if (g_vnav.note.empty()) g_vnav.note = "smoothing only; no vertical path";
@@ -2706,7 +3020,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
             Logf("VNAV servo: corr=%+.2f out=%.2f legacyRead=%.2f fdC2=%.2f "
                  "ovrFd=%d apOn=%d servos=%d altMode=%d apState=0x%x "
                  "ovrArtstab=%d artPitch=%.3f vs=%+.0f req=%+.0f "
-                 "pathErr=%+.0f held=%d",
+                 "pathErr=%+.0f held=%d tgt=%+.2f bias=%+.2f tko=%d",
                  g_vnav.correctionDeg, g_lastPitchOut,
                  RdF(g_refs.fdPitchLegacy, NAN),
                  RdF(g_refs.fdPitchCockpit2, NAN),
@@ -2716,8 +3030,15 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  RdI(g_refs.overrideArtstab, 0),
                  RdF(g_refs.artstabPitch, NAN),
                  g_state.vsFpm, g_vnav.requiredVsFpm,
-                 g_vnav.pathErrorFt, g_vnav.pathHeld ? 1 : 0);
+                 g_vnav.pathErrorFt, g_vnav.pathHeld ? 1 : 0,
+                 g_vnav.pitchTargetDeg, g_vnav.pitchBiasDeg,
+                 g_vnav.takeover ? 1 : 0);
         }
+
+        // Rudder turn coordination: independent additive trim bias, runs after
+        // the lateral/vertical writes and never touches the RF/FD/bank/pitch
+        // channels above.
+        WriteRudderCoord(dt);
 
         // A CDU LEGS-page cache is a valid route source on builds that do not
         // expose the private rteData tree.
@@ -2738,6 +3059,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
         ClearPitchOverride();
         ClearRollOverride();
         ClearNavHeadingOverride();
+        ClearRudderOverride();
     } catch (...) {
         ++g_errorCount;
         g_lastError = "unknown exception";
@@ -2745,6 +3067,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
         ClearPitchOverride();
         ClearRollOverride();
         ClearNavHeadingOverride();
+        ClearRudderOverride();
     }
     return -1.0f;
 }
@@ -2771,6 +3094,7 @@ void ResetRuntimeState() {
     ClearPitchOverride();
     ClearRollOverride();
     ClearNavHeadingOverride();
+    ClearRudderOverride();
 }
 
 // ---------------------------------------------------------------------------
@@ -2822,6 +3146,16 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
                lvnv::g_refs.overrideNavHeadingWritable ? 1 : 0);
     lvnv::Logf("aircraft detected as FF757/767: %d", lvnv::g_status.aircraftIsFF ? 1 : 0);
 
+    // One-time read-only probe of the yaw architecture: confirms the sideslip
+    // source and rudder-trim units/writability, and records who owns the yaw
+    // axis (artstab/joystick) for a future channel upgrade if trim authority
+    // proves insufficient.  No writes here.
+    lvnv::ProbeDataRef("sim/flightmodel/position/beta");
+    lvnv::ProbeDataRef("sim/cockpit2/controls/rudder_trim");
+    lvnv::ProbeDataRef("sim/operation/override/override_joystick");
+    lvnv::ProbeDataRef("sim/joystick/artstab_heading_ratio");
+    lvnv::ProbeDataRef("sim/joystick/yoke_heading_ratio");
+
     return 1;
 }
 
@@ -2834,6 +3168,7 @@ PLUGIN_API void XPluginStop(void) {
     lvnv::ClearPitchOverride();
     lvnv::ClearRollOverride();
     lvnv::ClearNavHeadingOverride();
+    lvnv::ClearRudderOverride();
     lvnv::SaveConfig();
     lvnv::DestroyMenuAndCommands();
     lvnv::UnregisterPublished();
@@ -2873,6 +3208,7 @@ PLUGIN_API void XPluginDisable(void) {
     lvnv::ClearPitchOverride();
     lvnv::ClearRollOverride();
     lvnv::ClearNavHeadingOverride();
+    lvnv::ClearRudderOverride();
     lvnv::SetWindowVisible(false);
     lvnv::Logf("flight loop disabled");
 }
@@ -2891,6 +3227,7 @@ PLUGIN_API void XPluginReceiveMessage(XPLMPluginID, int message, void*) {
         case XPLM_MSG_PLANE_UNLOADED:
             lvnv::ClearPitchOverride();
             lvnv::ClearRollOverride();
+            lvnv::ClearRudderOverride();
             lvnv::ResetRuntimeState();
             break;
         case XPLM_MSG_AIRPORT_LOADED:

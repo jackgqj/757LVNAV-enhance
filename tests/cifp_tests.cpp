@@ -1,4 +1,5 @@
 #include "cifp_parser.h"
+#include "geo.h"
 
 #include <cstdio>
 #include <string>
@@ -77,6 +78,85 @@ int main() {
         };
         CHECK(CifpDatabase::ParseCifpLines(bad).empty(),
               "RF rows without turn direction or centre fix are dropped");
+    }
+
+    // VI/CI course-to-intercept legs.  The FF757 prints these as a moving
+    // "(INTC)" pseudo-fix on the CDU; the fixed intercept must come from the
+    // coded courses (real ZGSZ ILS Y RWY33 rows).
+    {
+        std::vector<std::string> app = {
+            "APPCH:010,A,I33-Y,NLG30,NLG30,ZG,P,C,E  C, ,   ,IF, , , , , ,      ,    ,    ,    ,    ,+,04930,     ,10800,-,205,    ,   ,SHK,ZG,D, , ,0,D,S;",
+            "APPCH:020,A,I33-Y,NLG30,D049F,ZG,P,C,E   , ,   ,CF, ,SHK,ZG,D, ,      ,0490,0055,2290,0080,+,02960,     ,     , ,   ,    ,    ,   , , , , , ,0,D,S;",
+            "APPCH:030,A,I33-Y,NLG30,D049C,ZG,P,C,E   , ,   ,CF, ,SHK,ZG,D, ,      ,0490,0033,2290,0022,+,02470,     ,     , ,   ,    ,    ,   , , , , , ,0,D,S;",
+            "APPCH:040,A,I33-Y,NLG30,D049A,ZG,P,C,E   , ,   ,CF, ,SHK,ZG,D, ,      ,0490,0013,2290,0020, ,     ,     ,     , ,   ,    ,   , , , , , ,0,D,S;",
+            "APPCH:050,A,I33-Y,NLG30, , , , , E  , ,   ,VI, ,IMH,ZG,P,I,      ,    ,    ,3060,    , ,     ,     ,     , ,   ,    ,   , , , , , ,0,D,S;",
+            "FINAL,I33-Y,33,I,3",
+            "APPCH:010,I,I33-Y, ,CF33,ZG,P,C,E  I, ,   ,IF, ,IMH,ZG,P,I,      ,1550,0109,    ,    ,J,02300,01810,10800, ,   ,    ,   , , , , , ,0,D,S;",
+            "APPCH:020,I,I33-Y, ,FI33Y,ZG,P,C,E  F, ,   ,CF, ,IMH,ZG,P,I,      ,1560,0074,3360,0035,H,01810,01810,     , ,   ,-300,   , , , , , ,0,D,S;",
+            "APPCH:030,I,I33-Y, ,RW33,ZG,P,G,G  M, ,   ,CF, ,IMH,ZG,P,I,      ,1560,0020,3360,0054, ,00066,     ,     , ,   ,-300,   , , , , , ,0,D,S;",
+            "APPCH:040,I,I33-Y, ,D336C,ZG,P,C,E M , ,   ,CF, ,SHK,ZG,D, ,      ,3325,0117,3360,0027, ,     ,     ,     , ,   ,    ,   , , , , , ,0,D,S;",
+            "APPCH:050,I,I33-Y, ,D336C,ZG,P,C,E   , ,   ,FD, ,IMH,ZG,D, ,      ,    ,0025,3510,0055, ,     ,     ,     , ,   ,    ,   , , , , , ,0,D,S;",
+            "APPCH:060,I,I33-Y, , , , , ,    ,R,   ,CI,Y, , , , ,      ,    ,    ,1560,    , ,     ,     ,     ,-,185,    ,   , , , , , ,0,D,S;",
+            "APPCH:070,I,I33-Y, ,NLG30,ZG,P,C,E   , ,   ,CF, ,SHK,ZG,D, ,      ,0485,0135,0790,0100, ,04930,     ,     , ,   ,    ,   , , , , , ,0,D,S;",
+            "APPCH:080,I,I33-Y, ,NLG30,ZG,P,C,E H,R,   ,HM, , , , , ,      ,    ,    ,2590,T010,+,04930,     ,     ,-,205,    ,   , , , , , ,0,D,S;",
+        };
+        std::vector<CifpInterceptRow> rows =
+            CifpDatabase::ParseCifpInterceptLines(app);
+        CHECK(rows.size() == 2, "VI and CI intercept legs parsed");
+
+        bool haveVi = false;
+        bool haveCi = false;
+        for (const CifpInterceptRow& row : rows) {
+            if (row.prevFix == "D049A" && row.nextFix == "FI33Y") {
+                haveVi = true;
+                CHECK_NEAR(row.courseMagDeg, 306.0, 1e-9, "VI intercept course");
+                CHECK_NEAR(row.nextCourseMagDeg, 336.0, 1e-9,
+                           "VI next localizer course");
+                // D049A -> FI33Y, X-Plane magnetic variation at ZGSZ.
+                double lat = 0.0;
+                double lon = 0.0;
+                CHECK(CifpDatabase::ComputeInterceptPoint(
+                          row, 22.511767, 113.920164, 22.544594, 113.862503,
+                          3.8, lat, lon),
+                      "VI intercept point intersects the localizer");
+                CHECK_NEAR(distanceNm(lat, lon, 22.544594, 113.862503), 0.0, 0.3,
+                           "VI intercept lands on the FAF, not 6 NM north");
+                CHECK_NEAR(distanceNm(22.511767, 113.920164, lat, lon), 3.8, 0.8,
+                           "VI intercept follows the coded 306 deg heading");
+            }
+            if (row.prevFix == "D336C" && row.nextFix == "NLG30") {
+                haveCi = true;
+                CHECK_NEAR(row.courseMagDeg, 156.0, 1e-9, "CI intercept course");
+                CHECK_NEAR(row.nextCourseMagDeg, 79.0, 1e-9,
+                           "CI next missed-approach course");
+                double lat = 0.0;
+                double lon = 0.0;
+                CHECK(CifpDatabase::ComputeInterceptPoint(
+                          row, 22.665247, 113.796402, 22.654306, 114.076311,
+                          3.8, lat, lon),
+                      "CI intercept point intersects the 079 deg course");
+                CHECK_NEAR(distanceNm(lat, lon, 22.5960, 113.8360), 0.0, 0.6,
+                           "CI intercept is the fixed D336C turn point");
+            }
+        }
+        CHECK(haveVi, "VI leg crosses from the transition into the final segment");
+        CHECK(haveCi, "CI leg takes its next course from the following CF leg");
+    }
+
+    // A VI leg in one transition must not borrow the next transition's first
+    // coded course.  ZGSZ ILS Y RWY33 has an NLG VI (060) immediately followed
+    // by the NLG30 transition; only the NLG30 VI continues into the final
+    // segment.
+    {
+        std::vector<std::string> app = {
+            "APPCH:010,A,I33-Y,NLG,NLG,ZG,D, ,V  A, ,   ,IF, , , , , ,      ,    ,    ,    ,    ,+,04930,     ,10800,-,205,    ,   ,NLG,ZG,D, , ,0,D,S;",
+            "APPCH:020,A,I33-Y,NLG,NLG,ZG,D, ,V   , ,   ,FD, ,NLG,ZG,D, ,      ,0000,0000,1210,0056,+,02630,     ,     , ,   ,    ,   , , , , , ,0,D,S;",
+            "APPCH:050,A,I33-Y,NLG, , , , , E  , ,   ,VI, ,IMH,ZG,P,I,      ,    ,    ,0060,    , ,     ,     ,     , ,   ,    ,   , , , , , ,0,D,S;",
+            "APPCH:010,A,I33-Y,NLG30,NLG30,ZG,P,C,E  C, ,   ,IF, , , , , ,      ,    ,    ,    ,    ,+,04930,     ,10800,-,205,    ,   ,SHK,ZG,D, , ,0,D,S;",
+            "APPCH:020,A,I33-Y,NLG30,D049F,ZG,P,C,E   , ,   ,CF, ,SHK,ZG,D, ,      ,0490,0055,2290,0080,+,02960,     ,     , ,   ,    ,    ,   , , , , , ,0,D,S;",
+        };
+        CHECK(CifpDatabase::ParseCifpInterceptLines(app).empty(),
+              "VI without a following final-segment course is dropped");
     }
 
     // FF757 procedure database rows (Custom Data/STSFF/navdata/Proc).  Field 4

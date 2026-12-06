@@ -233,6 +233,7 @@ void CduRouteReader::bindRefs() {
     latRef_ = XPLMFindDataRef("sim/flightmodel/position/latitude");
     lonRef_ = XPLMFindDataRef("sim/flightmodel/position/longitude");
     magVar_ = XPLMFindDataRef("sim/flightmodel/position/magnetic_variation");
+    psiRef_ = XPLMFindDataRef("sim/flightmodel/position/true_psi");
 
     if (!navRootSet_) {
         char root[512] = {0};
@@ -357,6 +358,8 @@ void CduRouteReader::readAircraftPosition(double& lat, double& lon) {
     lat = RdD(latRef_);
     lon = RdD(lonRef_);
 }
+
+double CduRouteReader::readAircraftTrackTrue() { return RdF(psiRef_); }
 
 void CduRouteReader::readAirnav(double& distanceNm, int& fromTo) {
     distanceNm = RdF(airnavDis_);
@@ -520,7 +523,8 @@ bool CduRouteReader::syncActiveFromAirnav(double airnavDistanceNm, double bearin
         // initiation point, so AirnavDis can name a fix one leg ahead while the
         // aircraft is still several miles before the fix it has to turn at;
         // following that killed the fly-by arc (ZSPD NINAS -> LASAN above).
-        if (!ActiveFixReached(route_, activeIndex_, lat, lon)) {
+        if (!ActiveFixReached(route_, activeIndex_, lat, lon,
+                              readAircraftTrackTrue())) {
             // Reported once per (fix, target) pair: the airnav poll runs every
             // 0.5 s and a 90 deg arc is held for a minute, which used to log
             // 400+ identical lines per departure (~15% of the log file).
@@ -1019,6 +1023,36 @@ void CduRouteReader::advanceActiveIfNeeded(double elapsed) {
         ++activeIndex_;
         buildSnapshot();
     }
+
+    // Stall escape: the FMS airnav anchor and CDU page can both lag on a fix
+    // the aircraft has already flown past (live SS304 2026-12-03: airnav+page
+    // stuck on SS304 while the aircraft was 9 NM beyond it; the geometric
+    // fallback above is gated off whenever airnav is usable).  When the active
+    // fix is genuinely behind, catch up even though airnav is usable.  The
+    // airnav and page-poll rewind guards both refuse to pull back onto a passed
+    // fix, so this cannot start the old geometry-vs-airnav tug-of-war.
+    if (airnavUsable && activeIndex_ >= 0 &&
+        activeIndex_ < static_cast<int>(route_.wpts.size())) {
+        double latE = 0.0, lonE = 0.0;
+        readAircraftPosition(latE, lonE);
+        if (ValidLatLon(latE, lonE)) {
+            const int start = activeIndex_;
+            for (int guard = 0; guard < 10; ++guard) {
+                const int esc = StallEscapeTarget(route_, activeIndex_, latE, lonE);
+                if (esc <= activeIndex_) break;
+                Logf("CDU stall escape: %d (%s) -> %d (%s), fix behind airnavDist=%.2f",
+                     activeIndex_,
+                     route_.wpts[static_cast<size_t>(activeIndex_)].id.c_str(),
+                     esc, route_.wpts[static_cast<size_t>(esc)].id.c_str(),
+                     distance);
+                activeIndex_ = esc;
+            }
+            if (activeIndex_ != start) {
+                lastActiveBuilt_ = activeIndex_;
+                buildSnapshot();
+            }
+        }
+    }
     lastAirnavDis_ = distance;
     haveAirnavDis_ = true;
 }
@@ -1101,7 +1135,8 @@ void CduRouteReader::updateActiveFromScreen(const CduPage& page, double elapsed)
         double hLon = 0.0;
         readAircraftPosition(hLat, hLon);
         if (ValidLatLon(hLat, hLon) &&
-            !ActiveFixReached(route_, activeIndex_, hLat, hLon)) {
+            !ActiveFixReached(route_, activeIndex_, hLat, hLon,
+                              readAircraftTrackTrue())) {
             if (screenActiveIndex_ != activeIndex_) {
                 Logf("CDU active from page 1 held (fix ahead): %d (%s) stays, page 1 showed %d (%s)",
                      activeIndex_,
@@ -1495,7 +1530,8 @@ void CduRouteReader::buildSnapshot() {
                 double hLon = 0.0;
                 readAircraftPosition(hLat, hLon);
                 if (ValidLatLon(hLat, hLon) &&
-                    !ActiveFixReached(route_, oldPos, hLat, hLon)) {
+                    !ActiveFixReached(route_, oldPos, hLat, hLon,
+                                      readAircraftTrackTrue())) {
                     if (lastAdvanceHoldId_ != prevActiveId ||
                         lastAdvanceHoldTarget_ != route_.activeId) {
                         Logf("CDU advance held (fix ahead): %d (%s) -> %d (%s), %s not reached",

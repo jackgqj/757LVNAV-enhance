@@ -78,6 +78,9 @@ private:
     bool syncActiveFromAirnav(double airnavDistanceNm, double bearingDeg);
     CduRefs* chooseSide(std::vector<std::string>& rows, CduPage& page);
     void readAircraftPosition(double& lat, double& lon);
+    // True track, used by the sequencing gates to tell a corner that has been
+    // flown (wings on the outbound course) from one that is still ahead.
+    double readAircraftTrackTrue();
     void readAirnav(double& distanceNm, int& fromTo);
 
     CduRefs left_;
@@ -91,6 +94,7 @@ private:
     XPLMDataRef latRef_ = nullptr;
     XPLMDataRef lonRef_ = nullptr;
     XPLMDataRef magVar_ = nullptr;
+    XPLMDataRef psiRef_ = nullptr;
 
     NavDatabase nav_;
     CifpDatabase cifp_;

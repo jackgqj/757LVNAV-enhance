@@ -104,16 +104,22 @@ void Config::clampValues() {
     lnavBankDeadbandNm = std::clamp(lnavBankDeadbandNm, 0.0, 0.2);
     lnavBankFilterTauSec = std::clamp(lnavBankFilterTauSec, 0.0, 1.0);
     lnavBankTrackRateDamp = std::clamp(lnavBankTrackRateDamp, 0.0, 3.0);
+    rudderCoordMax = std::clamp(rudderCoordMax, 0.0, 1.0);
+    rudderCoordSlewPerSec = std::clamp(rudderCoordSlewPerSec, 0.05, 2.0);
+    rudderCoordKBank = std::clamp(rudderCoordKBank, 0.0, 0.05);
+    rudderCoordKBeta = std::clamp(rudderCoordKBeta, 0.0, 0.2);
+    rudderCoordKRoll = std::clamp(rudderCoordKRoll, 0.0, 0.1);
+    rudderCoordArcK = std::clamp(rudderCoordArcK, 0.0, 1.0);
+    rudderCoordArcMax = std::clamp(rudderCoordArcMax, 0.0, 0.5);
     lnavTurnMode = std::clamp(lnavTurnMode, 0.0, 1.0);
     lnavTurnFdKTrack = std::clamp(lnavTurnFdKTrack, 0.0, 4.0);
     lnavTurnFdRadialLookaheadNm =
         std::clamp(lnavTurnFdRadialLookaheadNm, 0.5, 10.0);
     lnavTurnFdRollInLeadSec = std::clamp(lnavTurnFdRollInLeadSec, 0.0, 30.0);
     lnavTurnFdMaxLeadDeg = std::clamp(lnavTurnFdMaxLeadDeg, 0.0, 25.0);
-    lnavTurnFdRollOutTailSec = std::clamp(lnavTurnFdRollOutTailSec, 0.0, 20.0);
+    lnavTurnFdRollOutErrDeg = std::clamp(lnavTurnFdRollOutErrDeg, 1.0, 30.0);
     lnavTurnFdRollInSec = std::clamp(lnavTurnFdRollInSec, 0.0, 10.0);
-    lnavTurnFdRollOutMarginDeg =
-        std::clamp(lnavTurnFdRollOutMarginDeg, 0.0, 20.0);
+    lnavTurnFdRollInLagSec = std::clamp(lnavTurnFdRollInLagSec, 0.0, 10.0);
     rnpNm = std::clamp(rnpNm, 0.0, 10.0);
 
     vnavVsGain = std::clamp(vnavVsGain, 0.0, 2.0);
@@ -127,6 +133,10 @@ void Config::clampValues() {
     vnavPathAngleDeg = std::clamp(vnavPathAngleDeg, 1.0, 6.0);
     vnavPathDevGain = std::clamp(vnavPathDevGain, 0.0, 3.0);
     vnavPathTauMin = std::clamp(vnavPathTauMin, 0.1, 10.0);
+    vnavTakeoverKp = std::clamp(vnavTakeoverKp, 0.0, 2.0);
+    vnavTakeoverKdSec = std::clamp(vnavTakeoverKdSec, 0.0, 3.0);
+    vnavTakeoverBiasTauSec = std::clamp(vnavTakeoverBiasTauSec, 2.0, 120.0);
+    vnavTakeoverMaxPitchDeg = std::clamp(vnavTakeoverMaxPitchDeg, 3.0, 20.0);
     cduRescanIntervalSec = std::clamp(cduRescanIntervalSec, 0.0, 600.0);
 
     lnavRollMode = std::clamp(lnavRollMode, -1, 12);
@@ -171,9 +181,9 @@ bool Config::load(const std::string& path) {
         else if (key == "lnav_turn_fd_radial_lookahead_nm") { if (parseDouble(value, d)) lnavTurnFdRadialLookaheadNm = d; }
         else if (key == "lnav_turn_fd_roll_in_lead_sec") { if (parseDouble(value, d)) lnavTurnFdRollInLeadSec = d; }
         else if (key == "lnav_turn_fd_max_lead_deg") { if (parseDouble(value, d)) lnavTurnFdMaxLeadDeg = d; }
-        else if (key == "lnav_turn_fd_roll_out_tail_sec") { if (parseDouble(value, d)) lnavTurnFdRollOutTailSec = d; }
+        else if (key == "lnav_turn_fd_roll_out_err_deg") { if (parseDouble(value, d)) lnavTurnFdRollOutErrDeg = d; }
         else if (key == "lnav_turn_fd_roll_in_sec") { if (parseDouble(value, d)) lnavTurnFdRollInSec = d; }
-        else if (key == "lnav_turn_fd_roll_out_margin_deg") { if (parseDouble(value, d)) lnavTurnFdRollOutMarginDeg = d; }
+        else if (key == "lnav_turn_fd_roll_in_lag_sec") { if (parseDouble(value, d)) lnavTurnFdRollInLagSec = d; }
         else if (key == "lnav_flyby_rf_lookahead_nm") { if (parseDouble(value, d)) lnavFlybyRfLookaheadNm = d; }
         else if (key == "lnav_max_bank_deg") { if (parseDouble(value, d)) lnavMaxBankDeg = d; }
         else if (key == "lnav_turn_bank_deg") { if (parseDouble(value, d)) lnavTurnBankDeg = d; }
@@ -217,6 +227,14 @@ bool Config::load(const std::string& path) {
         else if (key == "lnav_bank_deadband_nm") { if (parseDouble(value, d)) lnavBankDeadbandNm = d; }
         else if (key == "lnav_bank_filter_tau_s") { if (parseDouble(value, d)) lnavBankFilterTauSec = d; }
         else if (key == "lnav_bank_track_rate_damp") { if (parseDouble(value, d)) lnavBankTrackRateDamp = d; }
+        else if (key == "enable_rudder_coord") { if (parseBool(value, b)) enableRudderCoord = b; }
+        else if (key == "rudder_coord_max") { if (parseDouble(value, d)) rudderCoordMax = d; }
+        else if (key == "rudder_coord_slew_per_s") { if (parseDouble(value, d)) rudderCoordSlewPerSec = d; }
+        else if (key == "rudder_coord_k_bank") { if (parseDouble(value, d)) rudderCoordKBank = d; }
+        else if (key == "rudder_coord_k_beta") { if (parseDouble(value, d)) rudderCoordKBeta = d; }
+        else if (key == "rudder_coord_k_roll") { if (parseDouble(value, d)) rudderCoordKRoll = d; }
+        else if (key == "rudder_coord_arc_k") { if (parseDouble(value, d)) rudderCoordArcK = d; }
+        else if (key == "rudder_coord_arc_max") { if (parseDouble(value, d)) rudderCoordArcMax = d; }
         else if (key == "rnp_enabled") { if (parseBool(value, b)) rnpEnabled = b; }
         else if (key == "rnp_nm") { if (parseDouble(value, d)) rnpNm = d; }
         else if (key == "vnav_vs_gain") { if (parseDouble(value, d)) vnavVsGain = d; }
@@ -237,6 +255,11 @@ bool Config::load(const std::string& path) {
         else if (key == "vnav_path_angle_deg") { if (parseDouble(value, d)) vnavPathAngleDeg = d; }
         else if (key == "vnav_path_dev_gain") { if (parseDouble(value, d)) vnavPathDevGain = d; }
         else if (key == "vnav_path_tau_min") { if (parseDouble(value, d)) vnavPathTauMin = d; }
+        else if (key == "vnav_des_takeover") { if (parseBool(value, b)) vnavDesTakeover = b; }
+        else if (key == "vnav_takeover_kp") { if (parseDouble(value, d)) vnavTakeoverKp = d; }
+        else if (key == "vnav_takeover_kd_sec") { if (parseDouble(value, d)) vnavTakeoverKdSec = d; }
+        else if (key == "vnav_takeover_bias_tau_sec") { if (parseDouble(value, d)) vnavTakeoverBiasTauSec = d; }
+        else if (key == "vnav_takeover_max_pitch_deg") { if (parseDouble(value, d)) vnavTakeoverMaxPitchDeg = d; }
         else if (key == "cdu_rescan_interval_s") { if (parseDouble(value, d)) cduRescanIntervalSec = d; }
         else if (key == "cdu_periodic_rescan") { if (parseBool(value, b)) cduPeriodicRescan = b; }
         else if (key == "cdu_scan_on_exec_only") { if (parseBool(value, b)) cduScanOnExecOnly = b; }
@@ -296,9 +319,9 @@ bool Config::save(const std::string& path) const {
     out << "lnav_turn_fd_radial_lookahead_nm=" << lnavTurnFdRadialLookaheadNm << "\n";
     out << "lnav_turn_fd_roll_in_lead_sec=" << lnavTurnFdRollInLeadSec << "\n";
     out << "lnav_turn_fd_max_lead_deg=" << lnavTurnFdMaxLeadDeg << "\n";
-    out << "lnav_turn_fd_roll_out_tail_sec=" << lnavTurnFdRollOutTailSec << "\n";
+    out << "lnav_turn_fd_roll_out_err_deg=" << lnavTurnFdRollOutErrDeg << "\n";
     out << "lnav_turn_fd_roll_in_sec=" << lnavTurnFdRollInSec << "\n";
-    out << "lnav_turn_fd_roll_out_margin_deg=" << lnavTurnFdRollOutMarginDeg << "\n";
+    out << "lnav_turn_fd_roll_in_lag_sec=" << lnavTurnFdRollInLagSec << "\n";
     out << "lnav_flyby_rf_lookahead_nm=" << lnavFlybyRfLookaheadNm << "\n";
     out << "lnav_max_bank_deg=" << lnavMaxBankDeg << "\n";
     out << "lnav_turn_bank_deg=" << lnavTurnBankDeg << "\n";
@@ -342,6 +365,14 @@ bool Config::save(const std::string& path) const {
     out << "lnav_bank_deadband_nm=" << lnavBankDeadbandNm << "\n";
     out << "lnav_bank_filter_tau_s=" << lnavBankFilterTauSec << "\n";
     out << "lnav_bank_track_rate_damp=" << lnavBankTrackRateDamp << "\n";
+    out << "enable_rudder_coord=" << (enableRudderCoord ? 1 : 0) << "\n";
+    out << "rudder_coord_max=" << rudderCoordMax << "\n";
+    out << "rudder_coord_slew_per_s=" << rudderCoordSlewPerSec << "\n";
+    out << "rudder_coord_k_bank=" << rudderCoordKBank << "\n";
+    out << "rudder_coord_k_beta=" << rudderCoordKBeta << "\n";
+    out << "rudder_coord_k_roll=" << rudderCoordKRoll << "\n";
+    out << "rudder_coord_arc_k=" << rudderCoordArcK << "\n";
+    out << "rudder_coord_arc_max=" << rudderCoordArcMax << "\n";
     out << "rnp_enabled=" << (rnpEnabled ? 1 : 0) << "\n";
     out << "rnp_nm=" << rnpNm << "\n\n";
 
@@ -362,7 +393,12 @@ bool Config::save(const std::string& path) const {
     out << "vnav_path_profile=" << (vnavPathProfile ? 1 : 0) << "\n";
     out << "vnav_path_angle_deg=" << vnavPathAngleDeg << "\n";
     out << "vnav_path_dev_gain=" << vnavPathDevGain << "\n";
-    out << "vnav_path_tau_min=" << vnavPathTauMin << "\n\n";
+    out << "vnav_path_tau_min=" << vnavPathTauMin << "\n";
+    out << "vnav_des_takeover=" << (vnavDesTakeover ? 1 : 0) << "\n";
+    out << "vnav_takeover_kp=" << vnavTakeoverKp << "\n";
+    out << "vnav_takeover_kd_sec=" << vnavTakeoverKdSec << "\n";
+    out << "vnav_takeover_bias_tau_sec=" << vnavTakeoverBiasTauSec << "\n";
+    out << "vnav_takeover_max_pitch_deg=" << vnavTakeoverMaxPitchDeg << "\n\n";
 
     out << "cdu_rescan_interval_s=" << cduRescanIntervalSec << "\n";
     out << "cdu_periodic_rescan=" << (cduPeriodicRescan ? 1 : 0) << "\n";

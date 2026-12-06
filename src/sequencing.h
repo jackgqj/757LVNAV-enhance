@@ -23,6 +23,46 @@ namespace lvnv {
 // half sweep, so a plain "within 1.5 NM" release cut arcs in half.
 constexpr double kSequenceReachedNm = 1.5;
 
+// An "overflown" fix must be overflown, not abeam.  The along-track projection
+// onto the inbound course is positive for any aircraft in the forward
+// half-plane, including one sitting 5 NM off to the side: live ZSPD 16R
+// 2026-12-03 19:2x, the aircraft was 6.5 NM short of PD311 but 5.4 NM abeam,
+// so the inbound projection read +3.5 NM and the stall escape skipped the
+// corner (2 -> 3).  Guidance then flew the PD311 -> PD302 leg from 6 NM off,
+// commanded a 40 deg intercept (25 deg of bank) and turned the aircraft 100
+// deg six miles early.  Cap the cross-track distance for both escape tests.
+constexpr double kOverflownCrossNm = 2.0;
+
+// A turn that has been *completed* looks different from a turn that is merely
+// under way: the wings are on the outbound course.  The cross-track gates above
+// all assume the aircraft came back to the outbound line, which a wide or early
+// turn never does - it rolls out parallel to that line, several miles abeam.
+// Live ZSPD 16R 2026-12-03 19:5x: the corner at SS303 (75 deg right, 460 kt,
+// planned radius 7.6 NM) was dropped ~2 NM before its tangent point, the
+// aircraft was turned from 288 to 356 while still 7 NM west of the fix, and no
+// gate released it (the fix was 6 NM abeam, every gate held) so guidance re-armed
+// the corner it could no longer fly and held it with `arc` pinned at 75.2/75.2.
+// Track alignment with the outbound course is the evidence that the corner is
+// behind us, and unlike the cross-track it does not care how wide the turn was.
+constexpr double kTurnedOutboundDeg = 15.0;
+
+// Track alignment alone cannot tell "corner flown" from "corner entered" on a
+// shallow turn: there the inbound and outbound courses are a few degrees
+// apart, so an aircraft still 10 NM before the fix can already look aligned.
+// The along-track gate below therefore stays at -1.0 NM unless the aircraft has
+// also left the INBOUND course by a wide margin - something a shallow turn, or
+// a wind correction, cannot produce.
+//
+// That second piece of evidence is what makes the gate safe to relax to -4 NM
+// on a real corner.  ZSPD 16R 2026-12-03 19:5x was a 75 deg right turn dropped
+// ~2 NM before its tangent point: the aircraft rolled out 6 NM abeam of SS303
+// with its along-track projection at about -0.85 NM, i.e. 0.15 NM inside the
+// old -1.0 NM gate, and the fix was held until the flight ended with `arc`
+// pinned at 75.2/75.2.  A few hundred metres earlier and the same corner would
+// have deadlocked again.
+constexpr double kTurnedFromInboundDeg = 25.0;
+constexpr double kTurnedOutboundAheadNm = 4.0;
+
 struct AlongCrossNm {
     double along;
     double cross;
@@ -109,7 +149,53 @@ inline bool WaypointBehind(const RouteSnapshot& route, int idx, double lat, doub
 //    guidance flies for that leg.  Dynamic FF757 pseudo-fixes remain a free
 //    release: their coordinates are rebuilt from AirnavDis on every poll, so
 //    no geometric test can ever report "passed" on them.
-inline bool ActiveFixReached(const RouteSnapshot& route, int idx, double lat, double lon) {
+inline bool TurnedOntoOutbound(const RouteSnapshot& route, int idx, double lat,
+                               double lon, double trackTrueDeg) {
+    const RouteWaypoint* cur = route.waypoint(idx);
+    const RouteWaypoint* nxt = route.waypoint(idx + 1);
+    if (!cur || !cur->posValid || !nxt || !nxt->posValid) return false;
+    if (!std::isfinite(trackTrueDeg)) return false;
+    const double crsOut = bearingTrue(cur->lat, cur->lon, nxt->lat, nxt->lon);
+    // The wings are on the outbound course ...
+    if (std::abs(normalize180(trackTrueDeg - crsOut)) > kTurnedOutboundDeg) {
+        return false;
+    }
+    // ... and the fix is no longer ahead of the wing: at or past its beam.  A
+    // turn flown on the planned fly-by arc only meets both halves as the arc
+    // ends, so this cannot cut an arc short.
+    const AlongCrossNm out = ProjectOnTrack(lat, lon, *cur, crsOut);
+    if (!std::isfinite(out.along)) return false;
+
+    // How far the wing has left the inbound course.  On a wide turn this is the
+    // difference between "the corner is behind us, we simply rolled out early"
+    // and "we have not reached it yet"; on a shallow turn it stays small, which
+    // keeps the tight gate below in force (see kTurnedFromInboundDeg).
+    bool leftInbound = false;
+    if (const RouteLeg* leg = route.leg(idx)) {
+        const RouteWaypoint* from = route.waypoint(leg->firstWpt);
+        bool haveIn = false;
+        double crsIn = 0.0;
+        if (from && from->posValid && from != cur) {
+            crsIn = bearingTrue(from->lat, from->lon, cur->lat, cur->lon);
+            haveIn = true;
+        } else if (leg->inboundCourseValid) {
+            crsIn = leg->inboundCourseTrueDeg;
+            haveIn = true;
+        }
+        if (haveIn) {
+            leftInbound = std::abs(normalize180(trackTrueDeg - crsIn)) >=
+                          kTurnedFromInboundDeg;
+        }
+    }
+    const double aheadGate = leftInbound ? -kTurnedOutboundAheadNm : -1.0;
+    if (out.along < aheadGate) return false;
+
+    const double d = distanceNm(lat, lon, cur->lat, cur->lon);
+    return std::isfinite(d) && d < 20.0;
+}
+
+inline bool ActiveFixReached(const RouteSnapshot& route, int idx, double lat, double lon,
+                             double trackTrueDeg = std::nan("")) {
     const RouteWaypoint* cur = route.waypoint(idx);
     if (!cur || !cur->posValid) return true;      // nothing to hold on to
     if (!SequencingPositionValid(lat, lon)) return true;
@@ -144,9 +230,15 @@ inline bool ActiveFixReached(const RouteSnapshot& route, int idx, double lat, do
     const double d = distanceNm(lat, lon, cur->lat, cur->lon);
     const AlongCrossNm in = ProjectOnTrack(lat, lon, *cur, crsIn);
 
-    // Overflown fix: past the perpendicular to the INBOUND course.  This is the
-    // deadlock escape, and unlike the outbound chord it works at any turn angle.
-    if (std::isfinite(d) && d > kSequenceReachedNm && in.along > 1.0) return true;
+    // Overflown fix: past the perpendicular to the INBOUND course, and close
+    // enough to that line to call it passed.  This is the deadlock escape, and
+    // unlike the outbound chord it works at any turn angle - but the projection
+    // alone also fires for an aircraft parked several miles abeam (see
+    // kOverflownCrossNm).
+    if (std::isfinite(d) && d > kSequenceReachedNm && in.along > 1.0 &&
+        std::abs(in.cross) < kOverflownCrossNm) {
+        return true;
+    }
 
     // Rolled out on the outbound leg.  Neither half of this test is sufficient
     // alone: at a 90 deg left turn the outbound projection turns positive a
@@ -167,7 +259,13 @@ inline bool ActiveFixReached(const RouteSnapshot& route, int idx, double lat, do
         // Hard escape: if the aircraft is already far beyond the fix and still
         // tracking outbound (wind, bank lag, a wider-than-planned arc), never
         // pin the index to it.
-        if (std::isfinite(d) && d > 6.0 && out.along > 1.0) return true;
+        if (std::isfinite(d) && d > 6.0 && out.along > 1.0 &&
+            std::abs(out.cross) < kOverflownCrossNm) {
+            return true;
+        }
+        // Wide or early turn, rolled out parallel to the outbound course.  No
+        // cross-track gate above can release this (see kTurnedOutboundDeg).
+        if (TurnedOntoOutbound(route, idx, lat, lon, trackTrueDeg)) return true;
     }
     return false;
 }
@@ -208,6 +306,28 @@ inline int ClampAdvancePastRfArcs(const RouteSnapshot& route, int from, int to,
         return std::max(from, i);              // fly this arc, do not skip it
     }
     return to;
+}
+
+// Stall escape target.  The FMS airnav anchor and the CDU page can both lag on
+// a fix the aircraft has already flown past (live SS304 2026-12-03: airnav and
+// page stuck on SS304 while the aircraft was 9 NM beyond it; the geometric
+// fallback is gated off whenever airnav is usable, so nothing advanced).  When
+// the active fix is genuinely behind, return the next index to activate
+// (idx + 1, clamped past unflown RF arcs); otherwise return idx unchanged.
+//
+// Both the outbound-chord test (WaypointBehind) and the corner guard
+// (ActiveFixReached) must agree the fix is behind, so this never fires before
+// the corner or mid-arc.  The airnav rewind guard and the page-poll rewind
+// guard both refuse to pull the index back onto a passed fix (WaypointBehind),
+// so the escape cannot start the old geometry-vs-airnav tug-of-war.
+inline int StallEscapeTarget(const RouteSnapshot& route, int idx,
+                             double lat, double lon) {
+    if (idx < 0 || idx + 1 >= static_cast<int>(route.wpts.size())) return idx;
+    if (!SequencingPositionValid(lat, lon)) return idx;
+    if (!WaypointBehind(route, idx, lat, lon)) return idx;
+    if (!ActiveFixReached(route, idx, lat, lon)) return idx;
+    const int allowed = ClampAdvancePastRfArcs(route, idx, idx + 1, lat, lon);
+    return allowed > idx ? allowed : idx;
 }
 
 // Active index to carry across a LEGS rescan, in OLD-cache numbering.

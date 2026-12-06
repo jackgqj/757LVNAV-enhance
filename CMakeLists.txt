@@ -45,6 +45,9 @@ set(LVNV_SOURCES
     src/cdu_reader.cpp
     src/nav_database.cpp
     src/cifp_parser.cpp
+    src/procedure_parser.cpp
+    src/procedure_route.cpp
+    src/bank_controller.cpp
 )
 
 add_library(757LVNAVPlus MODULE ${LVNV_SOURCES})
@@ -64,6 +67,16 @@ if(MSVC)
     target_compile_options(757LVNAVPlus PRIVATE /W4 /permissive-)
 else()
     target_compile_options(757LVNAVPlus PRIVATE -Wall -Wextra)
+endif()
+
+# MinGW links libstdc++-6.dll and libgcc_s_seh-1.dll dynamically by default.
+# X-Plane does not ship those DLLs, so a build that depends on them only loads
+# on machines that happen to have a matching pair on PATH; elsewhere DllMain
+# fails and X-Plane logs "Error Code = 1114" without ever calling
+# XPluginStart.  Link the runtime statically to keep win.xpl self-contained.
+if(MINGW)
+    target_link_options(757LVNAVPlus PRIVATE
+        -static -static-libgcc -static-libstdc++)
 endif()
 
 set(LVNV_PLATFORM_NAME "")
@@ -137,6 +150,73 @@ if(BUILD_TESTING)
         target_compile_options(757lvnv_cifp_tests PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME 757lvnv_cifp COMMAND 757lvnv_cifp_tests)
+
+    add_executable(757lvnv_procedure_tests
+        tests/procedure_tests.cpp
+        src/procedure_parser.cpp
+        src/nav_database.cpp
+    )
+    target_include_directories(757lvnv_procedure_tests PRIVATE src)
+    if(MSVC)
+        target_compile_options(757lvnv_procedure_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_procedure_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_procedure COMMAND 757lvnv_procedure_tests)
+
+    add_executable(757lvnv_procedure_route_tests
+        tests/procedure_route_tests.cpp
+        src/procedure_route.cpp
+        src/procedure_parser.cpp
+        src/nav_database.cpp
+    )
+    target_include_directories(757lvnv_procedure_route_tests PRIVATE src)
+    if(MSVC)
+        target_compile_options(757lvnv_procedure_route_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_procedure_route_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_procedure_route COMMAND 757lvnv_procedure_route_tests)
+
+    add_executable(757lvnv_bank_tests
+        tests/bank_tests.cpp
+        src/bank_controller.cpp
+    )
+    target_include_directories(757lvnv_bank_tests PRIVATE src)
+    if(MSVC)
+        target_compile_options(757lvnv_bank_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_bank_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_bank COMMAND 757lvnv_bank_tests)
+
+    # Active-index sequencing helpers (sequencing.h), header-only and free of
+    # XPLM.  cdu_reader.cpp itself still has no unit coverage; this covers the
+    # gate logic every index source goes through.
+    add_executable(757lvnv_sequencing_tests
+        tests/sequencing_tests.cpp
+    )
+    target_include_directories(757lvnv_sequencing_tests PRIVATE src)
+    if(MSVC)
+        target_compile_options(757lvnv_sequencing_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_sequencing_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_sequencing COMMAND 757lvnv_sequencing_tests)
+
+    # Rudder turn-coordination helpers (rudder_controller.h), header-only and
+    # free of XPLM.  Covers the law signs, deadband, clamp/slew, roll-rate
+    # filter and the additive trim-base recovery.
+    add_executable(757lvnv_rudder_tests
+        tests/rudder_tests.cpp
+    )
+    target_include_directories(757lvnv_rudder_tests PRIVATE src)
+    if(MSVC)
+        target_compile_options(757lvnv_rudder_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_rudder_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_rudder COMMAND 757lvnv_rudder_tests)
 endif()
 
 install(TARGETS 757LVNAVPlus

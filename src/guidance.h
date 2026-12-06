@@ -113,6 +113,14 @@ inline double FlybyArcDesiredTrueDeg(double radialNowDeg, double radialErrNm,
 // lnavTurnFdMaxLeadDeg ahead of the wings, and starts the roll early enough
 // (lnavTurnFdRollInLeadSec) that the bank is established at the tangent point.
 constexpr double kFdTurnApRollGain = 0.2;   // deg/s of roll per deg of FD lead
+
+// How far before a leg's start fix the guidance refuses to fly that leg.  The
+// CDU reader decides the active leg from a LEGS list that renumbers itself as
+// fixes drop off; one bad frame handed the outbound course of a 75 deg corner
+// to an aircraft that was still seven miles before it (live ZSPD 16R
+// 2026-12-03 19:5x).  Geometry is checked separately in computeLnav so a bad
+// index can no longer start a turn early - see the guard there.
+constexpr double kLegStartAheadNm = 0.5;
 constexpr double kFdTurnFullBankDeltaDeg = 25.0;  // turn size that earns full bank
 constexpr double kFdTurnMinBankScale = 0.15;      // floor for near-straight corners
 
@@ -185,25 +193,45 @@ inline double FdTurnRollInLeadDeg(double omegaDegPerSec, double leadSec) {
     return std::max(0.0, omegaDegPerSec) * std::max(0.0, leadSec);
 }
 
-// Degrees of arc BEFORE the arc end at which the feed-forward has faded to
-// zero (turn rate x tail seconds).  The bank lags the FD bar by ~5 s, so the
-// FD bar must be level before the arc ends or the aircraft rolls out late.
-// Never more than a quarter of the turn.
-inline double FdTurnRollOutTailDeg(double omegaDegPerSec, double tailSec,
-                                   double totalDeg) {
-    return std::clamp(std::max(0.0, omegaDegPerSec) * std::max(0.0, tailSec),
-                      0.0, std::max(totalDeg * 0.25, 0.0));
+// Base roll-in lead (seconds): enough to roll from level to the arc bank at
+// the roll rate the FD lead limit sustains, plus the AP lag, but never less
+// than the tuned base.  Live 12-05 21:5x: 12 s < 22/1.6 = 13.75 s left the
+// wings at -2.8 deg at the tangent point of an 89.8 deg turn; the early-arc
+// outside error then pinned the mid-arc bank command at the limit for the
+// whole turn and the ND trend line stood off the magenta arc.
+inline double FdTurnRollInLeadSec(double baseSec, double arcBankDeg,
+                                  double rollRateDegPerSec, double lagSec) {
+    if (!std::isfinite(arcBankDeg)) return std::max(0.0, baseSec);
+    return std::max(std::max(0.0, baseSec),
+                    std::abs(arcBankDeg) / std::max(rollRateDegPerSec, 0.5) +
+                        std::max(0.0, lagSec));
 }
 
-// Length (degrees of arc) of the window over which the feed-forward fades
-// OUT: turn rate x (arc bank / roll rate the autopilot can sustain), plus a
-// margin for the autopilot's own lag.  Never more than half the turn.
-inline double FdTurnRollOutDeg(double omegaDegPerSec, double arcBankDeg,
-                                double rollRateDegPerSec, double marginDeg,
-                                double totalDeg) {
-    const double half = std::max(totalDeg * 0.5, 2.0);
-    const double tRoll = std::abs(arcBankDeg) / std::max(rollRateDegPerSec, 0.5);
-    return std::clamp(omegaDegPerSec * tRoll + marginDeg, 2.0, half);
+// Knee (degrees of turn still to be flown) at which the feed-forward starts to
+// fade out.
+//
+// The roll-out must be driven by the turn still to be made, not by the clock
+// or by the arc position.  1.2.70-1.2.78 sized it from the planned turn rate
+// and the FD slew rate plus a 5 s tail, which assumed the wings unload as fast
+// as the bar.  On the FF757 they unload at ~1.0-1.2 deg/s, so the fade opened
+// with ~25 deg of turn still to fly and the aircraft reached the arc end 9 deg
+// short of the outbound course (live 2026-12-06 09:0x, NINAS 159.0 -> 68.7:
+// roll-out flagged at arc 62.3/90.3 with track 93.5, wings level at arc 83.9
+// with track 77.9, then the straight-leg law finished the turn).  Driving the
+// weight with the remaining turn instead holds the full arc bank while the
+// aircraft is behind and unloads proportionally as the outbound course comes
+// in - same shape for any autopilot roll rate.  Never more than half the turn,
+// so a shallow corner still carries its full bank at the start.
+inline double FdTurnRollOutErrDeg(double configuredDeg, double totalDeg) {
+    return std::clamp(configuredDeg, 1.0, std::max(totalDeg * 0.5, 1.0));
+}
+
+// Weight on the feed-forward in roll-out: 1 while the remaining turn exceeds
+// kneeDeg, then proportional to it (0 on the outbound course).
+inline double FdTurnRollOutWeightByTurn(double remainingTurnDeg, double kneeDeg) {
+    if (!std::isfinite(remainingTurnDeg)) return 1.0;
+    return std::clamp(std::abs(remainingTurnDeg) / std::max(kneeDeg, 0.5),
+                      0.0, 1.0);
 }
 
 // --- Holding the flying corner across an FMS sequence ----------------------
@@ -237,20 +265,16 @@ inline bool TurnHoldStillNeeded(double outboundMagDeg, double trackMagDeg,
 }
 
 // Feed-forward weight on the arc: ramps 0 -> 1 over the roll-in window (which
-// begins at arcDeg = -leadDeg, before the tangent point) and 1 -> 0 over the
-// roll-out window [fadeEndDeg - rollOutDeg, fadeEndDeg], 1 in between.
-// fadeEndDeg is the arc angle at which the weight reaches 0 (the arc end
-// minus the roll-out tail).  Continuous everywhere, so the FD target never
-// steps (the legacy law jumped to the full arc bank the moment the turn zone
-// was entered).  arcDeg is negative before the tangent point.
-inline double FdTurnFeedForwardWeight(double arcDeg, double fadeEndDeg,
-                                      double rollInDeg, double rollOutDeg,
-                                      double leadDeg = 0.0) {
+// begins at arcDeg = -leadDeg, before the tangent point), then min() with the
+// roll-out weight (see FdTurnRollOutWeightByTurn; 1 = no fade).  Continuous
+// everywhere, so the FD target never steps (the legacy law jumped to the full
+// arc bank the moment the turn zone was entered).  arcDeg is negative before
+// the tangent point.
+inline double FdTurnFeedForwardWeight(double arcDeg, double rollInDeg,
+                                      double leadDeg, double rollOutWeight) {
     const double wIn = std::clamp((arcDeg + leadDeg) / std::max(rollInDeg, 0.5),
                                   0.0, 1.0);
-    const double wOut =
-        std::clamp((fadeEndDeg - arcDeg) / std::max(rollOutDeg, 0.5), 0.0, 1.0);
-    return std::min(wIn, wOut);
+    return std::min(wIn, std::clamp(rollOutWeight, 0.0, 1.0));
 }
 
 // Mid-arc bank command: faded curvature feed-forward plus track error against
@@ -261,6 +285,77 @@ inline double FdTurnArcBankDeg(double weight, double arcBankDeg,
     const double trackErr = normalize180(desiredCourseDeg - trackDeg);
     return std::clamp(weight * arcBankDeg + kTrack * trackErr,
                       -maxBankDeg, maxBankDeg);
+}
+
+// Lead-window bank (before the tangent point, reference = inbound course):
+// pure feed-forward schedule.  Track error against the inbound course must
+// NOT enter here: pre-rolling necessarily deviates from inbound, and the old
+// k_track term either pinned the command at the limit while the weight was
+// still small (track short of inbound) or unloaded it at the tangent point
+// (track overshoot; live 12-05 NINAS: bankCmd -9.6, wings -9.7 instead of
+// -22, the arc bulged outside and the mid-arc loop pinned at the limit for
+// the whole turn).  Hold any same-sign bank already established so the
+// window can only grow bank, never unload it; opposite-sign or level wings
+// follow the schedule alone (the reversal lead extension in guidance.cpp
+// gives an opposite-sign entry the time to unwind).
+inline double FdTurnLeadInBankDeg(double weight, double arcBankDeg,
+                                  double rollDeg) {
+    if (!std::isfinite(arcBankDeg) || arcBankDeg == 0.0) return 0.0;
+    double holdFrac = 0.0;
+    if (std::isfinite(rollDeg) && rollDeg * arcBankDeg > 0.0) {
+        holdFrac = std::clamp(std::abs(rollDeg) / std::abs(arcBankDeg), 0.0, 1.0);
+    }
+    return arcBankDeg * std::max(weight, holdFrac);
+}
+
+// Same-sign intercept completion inside the lead window.  The pure schedule
+// ignores track error, so an entry still intercepting the inbound line (live
+// 12-06 NINAS: track 179.5 vs inbound 159 at zone open, xtk -0.16) stalls:
+// bank follows the weight only, the aircraft crosses the inbound line AFTER
+// the tangent point and enters the arc outside with ~8 deg of outward drift
+// the mid-arc loop cannot recover at the bank limit.  Only the error component
+// demanding MORE turn bank is added; the opposite-sign component (pre-roll
+// deviation) stays excluded so the 12-05 tangent-point unload cannot return.
+// Capped well below the bank limit: the lead limit already saturates the roll
+// rate, and a large extra would over-pre-roll past the arc bank and cut inside
+// at the tangent point.
+constexpr double kFdTurnLeadInterceptMaxDeg = 6.0;
+
+inline double FdTurnLeadInterceptDeg(double trackErrDeg, double arcBankDeg,
+                                     double kTrack, double maxExtraDeg) {
+    if (!(kTrack > 0.0) || !(maxExtraDeg > 0.0) ||
+        !std::isfinite(trackErrDeg) || arcBankDeg == 0.0) {
+        return 0.0;
+    }
+    if (trackErrDeg * arcBankDeg <= 0.0) return 0.0;
+    const double sign = arcBankDeg > 0.0 ? 1.0 : -1.0;
+    return sign * std::min(kTrack * std::abs(trackErrDeg), maxExtraDeg);
+}
+
+// Lead-window bank composition: schedule/hold plus the same-sign intercept
+// term, bounded by the bank limit.  Kept pure so the lead law stays unit
+// testable (and revertible) as one function.
+inline double FdTurnLeadBankDeg(double weight, double arcBankDeg,
+                                double rollDeg, double trackErrDeg,
+                                double kTrack, double maxBankDeg,
+                                double maxExtraDeg) {
+    const double base = FdTurnLeadInBankDeg(weight, arcBankDeg, rollDeg);
+    const double extra =
+        FdTurnLeadInterceptDeg(trackErrDeg, arcBankDeg, kTrack, maxExtraDeg);
+    return clampd(base + extra, -maxBankDeg, maxBankDeg);
+}
+
+// Extra lead seconds so an entry still intercepting the inbound line can
+// converge before the tangent point: error / planned turn rate, capped.
+// Same-sign only (an entry already deviating into the turn needs no extra).
+inline double FdTurnInterceptLeadSec(double entryErrDeg, double turnSign,
+                                     double omegaDegPerSec, double capSec) {
+    if (!(omegaDegPerSec > 0.0) || !(capSec > 0.0) ||
+        !std::isfinite(entryErrDeg)) {
+        return 0.0;
+    }
+    if (entryErrDeg * turnSign <= 0.0) return 0.0;
+    return std::min(std::abs(entryErrDeg) / omegaDegPerSec, capSec);
 }
 
 // Gentle course-line convergence from the FF757 / X-Plane GPS CDI on straight
@@ -280,6 +375,19 @@ inline double FdTurnArcBankDeg(double weight, double arcBankDeg,
 // without crossing to the other side.  Only valid when the FMS course agrees
 // with our leg (otherwise the FMS is on another leg after a sequencing jump)
 // and the caller has excluded arcs / turn zones.
+// Idle-path slope for the VNAV descent profile, in degrees.
+//
+// A real FMS does not fly a fixed 3.0 deg: its idle path steepens with speed
+// (same idle thrust, more knots -> more fpm) and shallows when slow, and it is
+// rebuilt from the performance model on every leg.  The plugin has no
+// performance model, so it moves the slope with groundspeed instead: 3.0 deg
+// at 300 kt, 0.1 deg per 25 kt, clamped to 2.8-3.2.  The caller low-passes the
+// result so a speed change cannot step the whole path up or down in one frame.
+inline double VnavProfileAngleForGs(double gsKts, double baseDeg) {
+    if (!std::isfinite(gsKts) || !std::isfinite(baseDeg)) return baseDeg;
+    return clampd(baseDeg + (gsKts - 300.0) * 0.004, 2.8, 3.2);
+}
+
 inline double GpsCdiConvergeDeg(double correctionNm, double distanceNm,
                                 double gain, double maxDeg,
                                 double courseDiffDeg, bool enabled,
@@ -304,8 +412,32 @@ inline double GpsCdiConvergeDeg(double correctionNm, double distanceNm,
 // lnav_xtk_control_enable).  Disabled by default: xtk caused the repeated
 // opposite-bank twitches and S-turns; the RF arc radial correction and the
 // leg course are sufficient to steer.  Reporting/monitoring still uses xtk.
-inline double ControlXtkNm(double xtkNm, bool enabled) {
-    return enabled ? xtkNm : 0.0;
+// Cross-track that actually reaches the bank law.  With `lnav_xtk_control_enable=0`
+// the FMS CDI convergence is the only lateral reference; when that reference is
+// unusable (pegged, or measuring another leg after a route reload) the plugin
+// would fly parallel to its own leg and never come back.  Live 12-04 17:4x:
+// 3.5 NM right of course, `corr=+0.00`, `bankCmd=0.0`, wings level to the fix,
+// `fmsDot` running off scale.
+//
+// The net engages at 1 NM (about 20x the normal straight-leg error, so it is
+// never a CDI artefact) and stays engaged until the aircraft is back on the
+// leg.  Releasing at the engage threshold cannot work: the closed-loop run
+// (tools/xtk_net_sim.cpp) showed the desired course stepping 12-30 deg every
+// time |xtk| crossed 1.0, which the wings answered with a 25 deg reversal every
+// 35 s - and the capture parked at 0.9 NM instead of finishing.
+constexpr double kXtkNetEngageNm = 1.0;
+constexpr double kXtkNetReleaseNm = 0.10;
+
+// Latch state for the net; call once per frame with the leg cross-track.
+inline bool UpdateXtkNet(bool held, double xtkNm) {
+    if (!std::isfinite(xtkNm)) return false;
+    return held ? std::abs(xtkNm) > kXtkNetReleaseNm
+                : std::abs(xtkNm) > kXtkNetEngageNm;
+}
+
+inline double ControlXtkNm(double xtkNm, bool enabled, bool safetyNetHeld) {
+    if (enabled || safetyNetHeld) return xtkNm;
+    return 0.0;
 }
 
 // The direct-bank deadband exists to ignore sub-degree track jitter.  With
@@ -415,8 +547,10 @@ struct SyntheticInboundCourse {
 // allow only the same +/-4 deg track trim the feed-forward branch allows, and
 // never let that trim reverse the turn.
 inline double ArcFeedForwardFallbackDeg(double turnBankDeg, double trackErrDeg,
-                                        double kTrack, double maxBankDeg) {
-    const double corr = std::clamp(0.3 * kTrack * trackErrDeg, -4.0, 4.0);
+                                        double kTrack, double maxBankDeg,
+                                        double trimMaxDeg = 4.0) {
+    const double corr = std::clamp(0.3 * kTrack * trackErrDeg,
+                                   -trimMaxDeg, trimMaxDeg);
     const double cmd = turnBankDeg + corr;
     if (cmd * turnBankDeg < 0.0) return turnBankDeg;
     return std::clamp(cmd, -maxBankDeg, maxBankDeg);
@@ -486,6 +620,16 @@ struct AircraftState {
     double iasKts = 0.0;
     double selectedAltFt = 0.0;  // MCP altitude (0 when unavailable)
     double fdRollDeg = 0.0;      // FF757-owned FD roll (positive right)
+    double bankDeg = 0.0;        // actual roll angle (positive right), for the
+                                 // turn-zone roll-in lead when the wings enter
+                                 // the zone banked against the corner
+    // Pitch attitude (theta) for the VNAV takeover absolute-pitch bias
+    // estimator.  Pure addition; LNAV does not consume it.
+    double pitchDeg = 0.0;
+    bool pitchDegValid = false;
+    // Sideslip angle (beta, positive = slip right) for rudder turn
+    // coordination.  Pure addition; LNAV/VNAV guidance does not consume it.
+    double betaDeg = 0.0;
 };
 
 struct CdiInput {
@@ -505,7 +649,16 @@ struct LnavResult {
     int activeWpt = -1;
     int activeLeg = -1;
     int nextLeg = -1;
+    // Set when the geometric guard refused the leg the index asked for because
+    // its start fix was still ahead (see kLegStartAheadNm).  -1 = nothing was
+    // refused; refusedStartNm is how far ahead that fix was.
+    int refusedLeg = -1;
+    double refusedStartNm = 0.0;
     double xtkNm = 0.0;          // positive = right of course (route convention)
+    // Straight-leg cross-track safety net is holding (see kXtkNetEngageNm):
+    // the plugin's own offset is in the control chain even with
+    // lnav_xtk_control_enable=0, because the FMS CDI cannot be trusted.
+    bool xtkSafetyNetActive = false;
     double distanceNm = 0.0;
     double baseCourseMagDeg = 0.0;
     double desiredCourseMagDeg = 0.0;
@@ -517,9 +670,16 @@ struct LnavResult {
     // instead of waiting for track error to build up.
     double turnBankDeg = 0.0;
     bool turnBankValid = false;
-    // Radial error against the planned fly-by circle (+ = outside).
-    // Zero on RF arcs and outside a turn-anticipation block.
+    // Radial error against the planned fly-by circle or the RF arc's circle
+    // (+ = outside).  Zero outside a turn-anticipation block.
     double turnRadialErrNm = 0.0;
+    // RF arc tangent at the aircraft's current radial, magnetic.  The target
+    // course is this tangent rotated by the radial correction; the bank law's
+    // direction check must read the tangent, not the rotated target, or an
+    // aircraft inside the circle looks "over-turned" and the arc bank is
+    // dropped for the whole leg.
+    double arcTangentMagDeg = 0.0;
+    bool arcTangentValid = false;
     // True only while the EXPERIMENTAL RF-style fly-by arc owns the bank.
     // RF ARC legs leave this false, so their bank controller is untouched.
     bool flybyArcActive = false;
@@ -536,7 +696,15 @@ struct LnavResult {
     double turnArcTotalDeg = 0.0;
     double turnRadiusNm = 0.0;
     double turnFeedForwardWeight = 0.0;
+    // Degrees of turn still to be flown to the outbound course (+ = turn
+    // still coming).  This is what the roll-out weight follows, so a lagging
+    // aircraft keeps its bank instead of rolling out early.
+    double turnRemainingDeg = 0.0;
     bool turnRollOut = false;
+    // True in the lead window before the tangent point, where the reference
+    // is still the inbound course.  The bank law there is the pure
+    // feed-forward schedule (FdTurnLeadInBankDeg), never track error.
+    bool turnLeadIn = false;
     // Straight-leg GPS CDI deviation used for convergence (+ = correction to
     // the right, i.e. aircraft left of the FMS course line), 0 when not in use.
     double cdiCorrectionNm = 0.0;
@@ -569,6 +737,13 @@ struct VnavResult {
     double targetSpdKt = 0.0;
     double targetSpdDistNm = 0.0;  // distance along the route to the fix
     double targetSpdLeadNm = 0.0;  // deceleration lead distance, 0 when none
+    // Full-DES takeover: an absolute pitch command owns the pitch axis for the
+    // whole VNAV PTH descent (see cfg.vnavDesTakeover).  When takeover is true
+    // the flight loop writes pitchTargetDeg via WriteFdPitchAbsolute instead of
+    // the legacy correction-on-baseline augmenter.
+    bool takeover = false;
+    double pitchTargetDeg = 0.0;   // absolute FD pitch target (deg)
+    double pitchBiasDeg = 0.0;     // online level-flight pitch bias (deg)
     std::string source;
     std::string note;
 };
@@ -586,6 +761,10 @@ public:
                            double dtSec = 0.0);
 
     void reset();
+
+    // Release the full-DES takeover latch.  Called by the flight loop when the
+    // FF757 takes the pitch axis back near approach (servos off / artstab on).
+    void releaseVnavTakeover();
 
     int cdiSign() const { return cdiSign_; }
 
@@ -644,6 +823,15 @@ private:
     double lastInterceptDeg_ = 0.0;
     double cornerCarryDeg_ = 0.0;
     int cornerCarryFrames_ = 0;
+    // Straight-leg cross-track safety-net latch (see kXtkNetEngageNm).  Kept on
+    // this object because the same latch has to gate both the intercept in
+    // legIntercept and the bank term in plugin.cpp; releasing either one a
+    // frame apart is exactly the step the hysteresis removes.
+    bool xtkNetHeld_ = false;
+    // Whether the previous frame was flying a planned turn.  A turn grows the
+    // cross-track against the leg being left by design, so the net must not
+    // read that as an offset and command an intercept back onto it.
+    bool lastTurnActive_ = false;
     // Inbound course in use for a single-point (no start fix) guide leg.
     SyntheticInboundCourse synthCourse_;
     // Sticky leg latch.  The FMS can sequence two or more legs within one
@@ -652,6 +840,11 @@ private:
     // the turn when the second sequence arrives.  Hold this leg until the
     // aircraft passes its end fix.
     int latchedLeg_ = -1;
+    // Ident of the latched leg's corner (end) fix.  The FF757 renumbers its
+    // LEGS list when a rescan drops already-passed fixes, so a latch stored as
+    // a bare index re-anchors to a different leg.  computeLnav re-resolves
+    // latchedLeg_ by this ident every frame to keep the same physical corner.
+    std::string latchedCornerId_;
 
     // Corner hold.  Set while a fly-by arc is being flown, so that a sequence
     // arriving before the arc is finished keeps the corner geometry instead
@@ -674,6 +867,29 @@ private:
     // altitude while the profile is anchored on the last one; sharing the
     // index would reset the pitch latch on every frame.
     int vnavProfileEndWpt_ = -1;
+
+    // Full-DES takeover state (independent of the legacy vnavPathHeld_ latch).
+    // vnavTakeoverHeld_ keeps the plugin on the absolute pitch command for the
+    // whole descent; it is never released by a small-error deadband.  The bias
+    // estimator tracks the level-flight pitch (≈ AoA) online so the absolute
+    // command stays trimmed as speed/weight change.  vnavTakeoverReleaseSec_
+    // accumulates continuous level-off time before handing pitch back.
+    bool vnavTakeoverHeld_ = false;
+    bool vnavPitchBiasInit_ = false;
+    double vnavPitchBiasDeg_ = 0.0;
+    double vnavTakeoverReleaseSec_ = 0.0;
+    // Before-TOD latch with hysteresis (enter at -500 ft of profile deviation,
+    // leave at -200 ft).  A bare -50 ft test chattered against the descent
+    // tracking error and handed pitch back to the FF757 every few seconds.
+    bool vnavBeforeTodHeld_ = false;
+    // Last valid MCP altitude.  The FF757 publishes 0 for a frame while it
+    // rescans the route; using that frame dropped the descent floor and let the
+    // profile fall to the next constraint (live 12-03: +6572 ft in one frame).
+    double vnavLastSelectedAltFt_ = 0.0;
+    // Speed-dependent idle-path slope (deg) and its low-pass state.  See
+    // VnavProfileAngleForGs: 2.8-3.2 deg, moving with groundspeed.
+    double vnavProfileAngleDeg_ = 3.0;
+    bool vnavProfileAngleInit_ = false;
 
     // Shared RNP/ANP monitor: phase RNP selection, ANP low-pass and the
     // hysteresis alert.  absLateralErrNm is |cross-track| on straight legs,
