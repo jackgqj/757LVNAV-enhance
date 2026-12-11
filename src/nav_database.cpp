@@ -126,7 +126,7 @@ void NavDatabase::addIndexRows(const std::string& path, int identField,
         entry.lat = lat;
         entry.lon = lon;
         index_.push_back(entry);
-        if (index_.size() >= 600000) break;   // hard memory cap (~9.6 MB)
+        if (index_.size() >= 700000) break;   // hard memory cap (~11 MB)
     }
 }
 
@@ -136,15 +136,23 @@ void NavDatabase::ensureIndex() {
 
     // One sequential read per file, then every lookup is a binary search.
     // Pre-sized to the observed row count so building does not reallocate.
-    index_.reserve(420000);
+    // earth_fix is included here: indexing it once at plugin start removes
+    // the 15 MB / ~390 ms scan that used to run on the flight loop for every
+    // route fix the FF757 navdata did not carry.
+    index_.reserve(700000);
     addIndexRows(root_ + "Custom Data/STSFF/navdata/Waypoints.txt", 0, 1, 2, false);
     addIndexRows(root_ + "Custom Data/STSFF/navdata/Navaids.txt", 0, 6, 7, false);
     addIndexRows(root_ + "Custom Data/STSFF/navdata/Airports.txt", 1, 3, 4, true);
+    addEarthFixRows(root_ + "Resources/default data/earth_fix.dat");
 
     std::sort(index_.begin(), index_.end(),
               [](const FixEntry& a, const FixEntry& b) {
                   return std::strcmp(a.id, b.id) < 0;
               });
+}
+
+void NavDatabase::preload() {
+    ensureIndex();
 }
 
 void NavDatabase::indexLookup(const std::string& ident) {
@@ -164,38 +172,53 @@ void NavDatabase::indexLookup(const std::string& ident) {
     }
 }
 
-bool NavDatabase::scanEarthFix(const std::vector<std::string>& wanted) {
-    std::ifstream file(root_ + "Resources/default data/earth_fix.dat");
-    if (!file.is_open()) return false;
+void NavDatabase::addEarthFixRows(const std::string& path) {
+    std::ifstream file(path);
+    if (!file.is_open()) return;
     std::string line;
     while (std::getline(file, line)) {
         // Row layout: "<lat> <lon> <IDENT> <region> ..." (whitespace
         // separated); header/footer lines do not start with a number.
-        std::vector<std::string> parts;
         size_t pos = 0;
-        while (pos < line.size()) {
-            while (pos < line.size() &&
-                   std::isspace(static_cast<unsigned char>(line[pos]))) ++pos;
-            size_t end = pos;
-            while (end < line.size() &&
-                   !std::isspace(static_cast<unsigned char>(line[end]))) ++end;
-            if (end > pos) parts.push_back(line.substr(pos, end - pos));
-            pos = end;
+        while (pos < line.size() &&
+               std::isspace(static_cast<unsigned char>(line[pos]))) ++pos;
+        if (pos >= line.size()) continue;
+        const char first = line[pos];
+        if (!(std::isdigit(static_cast<unsigned char>(first)) ||
+              first == '-' || first == '+' || first == '.')) {
+            continue;
         }
-        if (parts.size() < 3) continue;
+        std::string latText;
+        std::string lonText;
+        std::string identText;
+        auto token = [&line](size_t& p, std::string& out) {
+            while (p < line.size() &&
+                   std::isspace(static_cast<unsigned char>(line[p]))) ++p;
+            const size_t start = p;
+            while (p < line.size() &&
+                   !std::isspace(static_cast<unsigned char>(line[p]))) ++p;
+            out.assign(line, start, p - start);
+        };
+        token(pos, latText);
+        token(pos, lonText);
+        token(pos, identText);
+        if (identText.empty()) continue;
         double lat = 0.0;
         double lon = 0.0;
-        if (!ParseCoord(parts[0], lat) || !ParseCoord(parts[1], lon)) continue;
-        const std::string ident = Upper(Trim(parts[2]));
-        if (ident.empty()) continue;
-        bool needed = false;
-        for (const std::string& w : wanted) {
-            if (w == ident) { needed = true; break; }
-        }
-        if (!needed) continue;
-        AddCandidate(cache_, ident, lat, lon);
+        if (!ParseCoord(latText, lat) || !ParseCoord(lonText, lon)) continue;
+        if (!(lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0)) continue;
+        const std::string key = Upper(Trim(identText));
+        if (key.empty() || key.size() > 5) continue;
+
+        FixEntry entry;
+        const size_t n = std::min<size_t>(key.size(), 5);
+        std::memcpy(entry.id, key.data(), n);
+        entry.id[n] = '\0';
+        entry.lat = static_cast<float>(lat);
+        entry.lon = static_cast<float>(lon);
+        index_.push_back(entry);
+        if (index_.size() >= 700000) break;   // hard memory cap (~11 MB)
     }
-    return true;
 }
 
 bool NavDatabase::resolve(const std::vector<std::string>& idents, double anchorLat,
@@ -218,16 +241,9 @@ bool NavDatabase::resolve(const std::vector<std::string>& idents, double anchorL
         ensureIndex();
         for (const std::string& key : missing) indexLookup(key);
 
-        // Anything the FF757 navdata cannot resolve falls back to X-Plane's
-        // own fix file (computed procedure fixes).  14 MB, scanned lazily.
-        std::vector<std::string> stillMissing;
-        for (const std::string& key : missing) {
-            auto it = cache_.find(key);
-            if (it == cache_.end() || it->second.empty()) stillMissing.push_back(key);
-        }
-        if (!stillMissing.empty()) scanEarthFix(stillMissing);
-        // Remember every searched ident so a route rebuild never repeats it,
-        // and so the frame loop stays off the filesystem entirely.
+        // earth_fix.dat is part of ensureIndex(), so this lookup covers both
+        // the FF757 navdata and X-Plane's computed procedure fixes.  Remember
+        // every searched ident so a route rebuild never repeats it.
         for (const std::string& key : missing) attempted_.insert(key);
     }
     if (!missing.empty() && !probeDone_) {

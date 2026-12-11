@@ -11,12 +11,14 @@
 #include "geo.h"
 #include "guidance.h"
 #include "log.h"
+#include "navdata_cycle.h"
 #include "route_reader.h"
 #include "rudder_controller.h"
 #include "version.h"
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +30,29 @@
 #include <vector>
 
 namespace lvnv {
+
+// ===================================================================
+// LNAV / VNAV 范围速查（插件层；改纵向之前先看这张表）
+// -------------------------------------------------------------------
+// LNAV（横向，冻结区）：
+//     ReadCdiInput                                   L848-L914
+//     ReadFdRollBaseline / ClearRollOverride         L1138-L1190
+//     WriteRudderCoord（含方向舵贴弧辅助）             L1214-L1316
+//     WriteFdRoll / WriteBankDirect                  L1317-L1403 / L1647-L1707
+//     ComputeBankTarget（坡度目标：fly-by 弧、FD 转弯律）L1404-L1646
+//     ToggleLnav / 菜单里的 bank direct               L2018-L2030
+// VNAV（纵向，唯一该改的地方）：
+//     ReadFdPitchBaseline / ClearPitchOverride       L915-L942
+//     WriteFdPitch / WriteFdPitchAbsolute            L943-L1137
+//     ToggleVnav / VNAV 俯仰权限状态                  L2031-L2039
+// 混合区（两边都在，改动必须两侧都验证）：
+//     FlightLoopCallback                             L2640-L3074
+//         L2714-L2715  computeLnav + computeVnav
+//         L2729-L2735  横向：ComputeBankTarget -> WriteBankDirect
+//         L2993-L3000  纵向：WriteFdPitchAbsolute / WriteFdPitch
+//     UpdateStatusFromResults / DrawStatusWindow      L2447-L2582 / L2252-L2414
+// 行号是 2026-12-06 的快照，冲突时以符号名为准。
+// ===================================================================
 
 // ---------------------------------------------------------------------------
 // logging
@@ -81,6 +106,50 @@ std::string ConfigPath() {
     return SystemPath() + "Output/preferences/757LVNAVPlus.cfg";
 }
 
+// The cycle the plugin's route/altitude data actually comes from is the FF757
+// navdata under Custom Data/STSFF/navdata.  Fall back to the X-Plane custom
+// and default cycle_info.txt if that file is absent.  Displayed in the status
+// window and written to the log at start.
+std::string g_navdataCycle;
+std::string g_navdataValid;
+std::string g_navdataSource;
+
+std::string ReadTextFile(const std::string& path) {
+    std::ifstream in(path);
+    if (!in.is_open()) return {};
+    std::string text, line;
+    while (std::getline(in, line)) {
+        text += line;
+        text += '\n';
+    }
+    return text;
+}
+
+void LoadNavdataCycle() {
+    struct Candidate {
+        const char* path;
+        const char* label;
+    };
+    const Candidate candidates[] = {
+        {"Custom Data/STSFF/navdata/cycle_info.txt", "FF757 STSFF"},
+        {"Custom Data/cycle_info.txt", "Custom Data"},
+        {"Resources/default data/cycle_info.txt", "default"},
+    };
+    const std::string root = SystemPath();
+    for (const Candidate& c : candidates) {
+        const NavdataCycleInfo info =
+            ParseNavdataCycleInfo(ReadTextFile(root + c.path));
+        if (!info.cycle.empty()) {
+            g_navdataCycle = info.cycle;
+            g_navdataValid = info.valid;
+            g_navdataSource = c.label;
+            return;
+        }
+    }
+    g_navdataCycle = "n/a";
+    g_navdataSource = "not found";
+}
+
 bool EnsureParentDirectory(const std::string& filePath) {
     try {
         std::filesystem::path p(filePath);
@@ -114,6 +183,8 @@ struct SimRefs {
     XPLMDataRef mach = nullptr;
     XPLMDataRef rollAngleDeg = nullptr;
     XPLMDataRef pitchAngleDeg = nullptr;
+    // Measured AoA, the VNAV takeover feed-forward term (theta = gamma + alpha).
+    XPLMDataRef alphaDeg = nullptr;
     XPLMDataRef onGround = nullptr;
     XPLMDataRef paused = nullptr;
     XPLMDataRef totalTime = nullptr;
@@ -302,6 +373,10 @@ double g_lastBankTrackMag = 0.0;
 bool g_bankCourseTrendInit = false;
 double g_lastBankDesiredCourseMag = 0.0;
 bool g_bankFeedForwardUsed = false;
+// Effective segmented mid-arc kTrack (0 when not in the mid-arc branch), for
+// the servo log: verifies that the entry gain stays low until the track lead
+// has closed.
+double g_lastBankKTrackMid = 0.0;
 int g_rollWriteCount = 0;
 bool g_cockpit2RollProbeDone = false;
 bool g_cockpit2RollWritable = false;
@@ -520,6 +595,7 @@ void BindRefs() {
     g_refs.mach = Find("sim/flightmodel/misc/machno");
     g_refs.rollAngleDeg = Find("sim/cockpit2/gauges/indicators/roll_AHARS_deg_pilot");
     g_refs.pitchAngleDeg = Find("sim/flightmodel/position/theta");
+    g_refs.alphaDeg = Find("sim/flightmodel/position/alpha");
     g_refs.onGround = Find("sim/flightmodel/failures/onground_any");
     g_refs.paused = Find("sim/time/paused");
     g_refs.totalTime = Find("sim/time/total_flight_time_sec");
@@ -742,6 +818,18 @@ void ReadAircraftState(double dt) {
             g_state.pitchDegValid = true;
         }
     }
+    // Measured AoA for the takeover feed-forward.  X-Plane writes this every
+    // frame from the flight model; a plugin aircraft can leave it at 0 while on
+    // the ground, so require a plausible in-flight value and fall back to the
+    // level-flight bias when it is not there.
+    if (g_refs.alphaDeg) {
+        const float aoa = RdF(g_refs.alphaDeg, NAN);
+        if (Finite(aoa) && aoa > 0.2f && aoa < 25.0f &&
+            RdI(g_refs.onGround, 1) == 0 && g_state.gsKts > 60.0) {
+            g_state.alphaDeg = aoa;
+            g_state.alphaDegValid = true;
+        }
+    }
 
     if (!Finite(g_state.trackTrueDeg)) g_state.trackTrueDeg = 0.0;
     if (!Finite(g_state.gsKts)) g_state.gsKts = 0.0;
@@ -912,6 +1000,8 @@ void ReadCdiInput() {
 // ---------------------------------------------------------------------------
 // FD pitch writing
 
+// ==================== VNAV 区：俯仰通道 ====================
+// 基线读取、override 清理、相对/绝对俯仰写入。横向不经过这里。
 float ReadFdPitchBaseline() {
     // Read the avionics-owned FD command, never the legacy dataref that this
     // plugin writes.  If the FF757 writes the cockpit2 FD every frame, our
@@ -1135,6 +1225,9 @@ bool WriteFdPitchAbsolute(double targetDeg, double dt) {
 // ---------------------------------------------------------------------------
 // FD roll writing (LNAV target-level augmentation)
 
+// ==================== LNAV 区：滚转通道 ====================
+// 滚转基线、航向/方向舵 override 清理、方向舵协调（含贴弧辅助）、
+// WriteFdRoll、ComputeBankTarget、WriteBankDirect 都在这一段里。
 float ReadFdRollBaseline() {
     float c2 = RdF(g_refs.fdRollCockpit2, NAN);
     if (Finite(c2) && std::abs(c2) > 40.0f) c2 = NAN;
@@ -1401,6 +1494,8 @@ bool WriteFdRoll(double correctionDeg, double dt) {
 // 30 s to come back.  The term fades out with the error, so it cannot wind up.
 constexpr double kRfCaptureTrimMaxDeg = 10.0;
 
+// ---- LNAV 核心：转弯坡度目标（fly-by 弧 / FD 主导转弯律 / 改出）----
+// 改 VNAV 不要进这个函数。
 double ComputeBankTarget(double dt) {
     static bool s_arcRateInit = false;
     static double s_lastArcRadialErr = 0.0;
@@ -1476,6 +1571,7 @@ double ComputeBankTarget(double dt) {
                        g_lnav.flybyArcActive && g_lnav.turnBankValid;
     double bank = 0.0;
     if (fdArc) {
+        g_lastBankKTrackMid = 0.0;
         if (g_lnav.turnRollOut) {
             // Roll-out: the weight now follows the turn still to be flown
             // (1 until lnav_turn_fd_roll_out_err_deg, then proportional), so
@@ -1505,11 +1601,19 @@ double ComputeBankTarget(double dt) {
                 kFdTurnLeadInterceptMaxDeg);
         } else {
             // Mid-arc: tangent tracking.  No track-rate damping here: the
-            // turn rate is the point, not something to oppose.
+            // turn rate is the point, not something to oppose.  The gain is
+            // segmented: the roll-in lead turns the aircraft ahead of the
+            // tangent, and the full gain would command a reverse bank there
+            // (live NJ112 2026-12-10 S-turn).  Low at entry, full after ~44 %
+            // of the arc.
+            const double kTrackMid = FdTurnBankKTrackAt(
+                g_config.lnavTurnFdKTrackEntry, g_config.lnavTurnFdKTrack,
+                g_lnav.turnArcDeg, g_lnav.turnArcTotalDeg);
+            g_lastBankKTrackMid = kTrackMid;
             bank = FdTurnArcBankDeg(
                 g_lnav.turnFeedForwardWeight, g_lnav.turnBankDeg,
                 g_lnav.desiredCourseMagDeg, trackMag,
-                g_config.lnavTurnFdKTrack, g_config.lnavBankMaxDeg);
+                kTrackMid, g_config.lnavBankMaxDeg);
         }
         // The FD bar leads the wings by a bounded margin, never by the whole
         // track-error command.  The FF757 rolls at ~0.2 deg/s per degree of
@@ -2249,6 +2353,19 @@ void DrawText(int x, int y, const char* text, float r, float g, float b) {
     XPLMDrawString(color, x, y, const_cast<char*>(text), nullptr, xplmFont_Basic);
 }
 
+// The full LVNV_VERSION carries the experiment/feature tags and is unreadable
+// as a window heading.  The status window shows only the numeric prefix; the
+// log and About line keep the full string.
+const std::string& ShortVersion() {
+    static const std::string value = [] {
+        std::string s = LVNV_VERSION;
+        const size_t dash = s.find('-');
+        if (dash != std::string::npos) s.resize(dash);
+        return s;
+    }();
+    return value;
+}
+
 void DrawStatusWindow(XPLMWindowID window, void* refcon) {
     (void)refcon;
     int left = 0, top = 0, right = 0, bottom = 0;
@@ -2259,12 +2376,28 @@ void DrawStatusWindow(XPLMWindowID window, void* refcon) {
     int y = top - 18;
     const int lineH = 15;
 
-    DrawText(x, y, LVNV_NAME "  v" LVNV_VERSION, 0.55f, 0.85f, 1.0f);
+    char title[256];
+    std::snprintf(title, sizeof(title), "%s  v%s", LVNV_NAME, ShortVersion().c_str());
+    DrawText(x, y, title, 0.55f, 0.85f, 1.0f);
     y -= lineH;
     DrawText(x, y, "Unofficial enhancement layer - does not modify SASL", 0.75f, 0.75f, 0.75f);
-    y -= lineH + 4;
+    y -= lineH;
 
     char buf[512];
+    if (!g_navdataCycle.empty() && g_navdataCycle != "n/a") {
+        if (!g_navdataValid.empty()) {
+            std::snprintf(buf, sizeof(buf), "NAVDATA : AIRAC %s  %s  [%s]",
+                          g_navdataCycle.c_str(), g_navdataValid.c_str(),
+                          g_navdataSource.c_str());
+        } else {
+            std::snprintf(buf, sizeof(buf), "NAVDATA : AIRAC %s  [%s]",
+                          g_navdataCycle.c_str(), g_navdataSource.c_str());
+        }
+        DrawText(x, y, buf, 0.55f, 0.9f, 1.0f);
+    } else {
+        DrawText(x, y, "NAVDATA : cycle info not found", 1.0f, 0.7f, 0.25f);
+    }
+    y -= lineH + 4;
 
     std::snprintf(buf, sizeof(buf), "Plugin  : %s   Aircraft: %s",
                   g_config.enabled ? "ENABLED" : "DISABLED",
@@ -2421,7 +2554,7 @@ void CreateStatusWindow() {
     params.left = sl + 60;
     params.top = st - 60;
     params.right = params.left + 560;
-    params.bottom = params.top - 380;
+    params.bottom = params.top - 400;   // one extra line for the navdata cycle
     params.visible = 0;
     params.drawWindowFunc = DrawStatusWindow;
     params.handleMouseClickFunc = nullptr;
@@ -2637,6 +2770,10 @@ void UpdateMessages() {
     g_status.message = "OK";
 }
 
+// ==================== 混合区：每帧主循环 ====================
+// 纵向与横向都在这里出指令，顺序是：computeLnav -> computeVnav ->
+// 横向（bank）-> 纵向（pitch）-> 方向舵。改纵向时只碰 pitchWritten /
+// WriteFdPitch* 那几段；bank 段属 LNAV，冻结。
 float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
     try {
         const double dt = clampd(elapsedSinceLastCall, 0.001, 0.25);
@@ -2711,6 +2848,8 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
         // LNAV MODULE — AI WARNING
         // 致AI的一个警告：如果用户给你的指令是搞VNAV，请不要动LNAV。
         // If the user's instruction is about VNAV, do not modify LNAV.
+        // 横向（LNAV，冻结）与纵向（VNAV，可改）各自求解，互不调用；
+        // 两边共用的是航线快照、配置和飞机状态，只读。
         g_lnav = g_guidance.computeLnav(g_state, g_routeReader.route(), g_cdi, g_config);
         g_vnav = g_guidance.computeVnav(g_state, g_routeReader.route(), g_config, dt);
 
@@ -2905,7 +3044,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  "xtk=%+.2f dist=%.1f corr=%+.2f cmd=%.1f prev=%.1f "
                  "damp=%+.2f l1=%+.2f ovr=%d fmsDot=%+.3f turn=%.0f "
                  "bank=%+.1f bankCmd=%+.1f fd=%+.1f tb=%d/%.1f ff=%d tz=%d rem=%.1f tan=%.1f arc=%.1f rerr=%+.2f cdi=%+.2f "
-                 "w=%.2f tot=%.1f ro=%d rt=%.1f "
+                 "w=%.2f tot=%.1f ro=%d rt=%.1f km=%.2f "
                  "active=%d next=%d leg=%d ref=%d net=%d",
                  g_lnav.source.c_str(), trackMag, g_lnav.baseCourseMagDeg,
                  g_lnav.desiredCourseMagDeg, g_lnav.xtkNm, g_lnav.distanceNm,
@@ -2922,6 +3061,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  g_lnav.cdiCorrectionNm,
                  g_lnav.turnFeedForwardWeight, g_lnav.turnArcTotalDeg,
                  g_lnav.turnRollOut ? 1 : 0, g_lnav.turnRemainingDeg,
+                 g_lastBankKTrackMid,
                  g_lnav.activeWpt, g_lnav.nextLeg, g_lnav.activeLeg,
                  g_lnav.refusedLeg, g_lnav.xtkSafetyNetActive ? 1 : 0);
         }
@@ -3020,7 +3160,8 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
             Logf("VNAV servo: corr=%+.2f out=%.2f legacyRead=%.2f fdC2=%.2f "
                  "ovrFd=%d apOn=%d servos=%d altMode=%d apState=0x%x "
                  "ovrArtstab=%d artPitch=%.3f vs=%+.0f req=%+.0f "
-                 "pathErr=%+.0f held=%d tgt=%+.2f bias=%+.2f tko=%d",
+                 "pathErr=%+.0f held=%d tgt=%+.2f bias=%+.2f "
+                 "pitch=%+.2f aoa=%+.2f g=%+.2f i=%+.2f tko=%d",
                  g_vnav.correctionDeg, g_lastPitchOut,
                  RdF(g_refs.fdPitchLegacy, NAN),
                  RdF(g_refs.fdPitchCockpit2, NAN),
@@ -3032,6 +3173,8 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  g_state.vsFpm, g_vnav.requiredVsFpm,
                  g_vnav.pathErrorFt, g_vnav.pathHeld ? 1 : 0,
                  g_vnav.pitchTargetDeg, g_vnav.pitchBiasDeg,
+                 g_state.pitchDeg, g_vnav.alphaDeg, g_vnav.gammaReqDeg,
+                 g_vnav.pitchIntegralDeg,
                  g_vnav.takeover ? 1 : 0);
         }
 
@@ -3114,6 +3257,18 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     lvnv::Logf("%s v%s starting", LVNV_NAME, LVNV_VERSION);
     lvnv::Logf("license: free to redistribute (original or modified, incl. commercial); "
                "author credit \"JACKGONG\" is required. MIT, (c) 2026 JACKGONG.");
+    lvnv::LoadNavdataCycle();
+    if (lvnv::g_navdataCycle != "n/a") {
+        if (!lvnv::g_navdataValid.empty()) {
+            lvnv::Logf("navdata: AIRAC %s (%s) [%s]", lvnv::g_navdataCycle.c_str(),
+                       lvnv::g_navdataValid.c_str(), lvnv::g_navdataSource.c_str());
+        } else {
+            lvnv::Logf("navdata: AIRAC %s [%s]", lvnv::g_navdataCycle.c_str(),
+                       lvnv::g_navdataSource.c_str());
+        }
+    } else {
+        lvnv::Logf("navdata: cycle info not found (Custom Data/STSFF/navdata/cycle_info.txt)");
+    }
 
     lvnv::g_config.load(lvnv::ConfigPath());
     lvnv::g_config.clampValues();
@@ -3124,6 +3279,15 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
     lvnv::SaveConfig();
 
     lvnv::g_routeReader.bind();
+    // Build the nav index here, during plugin load, instead of on the first
+    // CDU LEGS scan.  Live measurement of the lazy path: first route scan
+    // 793 ms (index ~406 ms + earth_fix 387 ms), second 0.00 ms; doing it at
+    // start removes the visible stutter when a route is scanned.
+    const auto navPreloadStart = std::chrono::steady_clock::now();
+    lvnv::g_routeReader.preloadNavData();
+    const double navPreloadMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - navPreloadStart).count();
+    lvnv::Logf("navdata index preloaded in %.0f ms", navPreloadMs);
     lvnv::BindRefs();
     lvnv::g_status.aircraftIsFF = lvnv::AircraftLooksLikeFF757();
     lvnv::LogRouteProbe();

@@ -1,5 +1,243 @@
 # Changelog
 
+## 1.2.90-EXPERIMENT+…+shorttitle+alphafilter — 2026-12-11 (deployed)
+
+VNAV: smooth the measured-alpha feed-forward.  Live 1.2.86 log (172
+`VNAV servo` rows) showed the AoA dataref stepping between ~6.5 and ~2.5 deg;
+`theta = gamma + alpha` then stepped 3-4.7 deg (10 target steps >= 1.5 deg,
+e.g. 5.29 -> 1.53 -> 6.12, 4.74 -> 1.02 -> 5.42).  The FD output was rate
+limited to 1-1.4 deg per step, but the elevator followed the square wave as an
+up/down oscillation.  The final authority handoff
+`VNAV TAKEOVER -> ROUTE/MCP -> VNAV mode not detected` also stepped the output
+by -4.39 deg; that handoff is **not** changed in this build (user: only the
+alpha filter).
+
+- 1.5 s low-pass on measured alpha, then a 0.5 deg/s slew on the effective
+  alpha used by the feed-forward.  Samples below the frozen bias are treated
+  as dropouts: the last filtered value is held and decays toward the bias;
+  they never pull the nose down instantly.  The first valid sample initializes
+  the filter (no transient), and the filter resets when VNAV is released.
+- No new cfg key.  `VNAV TAKEOVER` logs `a=` as the filtered/effective alpha,
+  so the slew is visible in flight: it should change by <= 0.5 deg/s.
+- guidance 671 -> **677**, **929 total**, 0 failures
+  (677/48/37/25/27/12/58/45), `ctest` 8/8.  New checks: first sample
+  initializes at 5.5, a drop to 1.0 is held above 4.5, each step <= 0.5 deg,
+  recovery also <= 0.5 deg.  Fallback proof: using raw alpha again fails
+  exactly the 3 hold/slew checks.
+- Build: `build/dist/64/win.xpl` 3,668,921 B, sha
+  `692A4100…B03D794CF`.  **Deployed** after X-Plane exited; the previous
+  1.2.86 binary is `win.xpl.bak-1.2.86` (`4E81B29D…05769B21`).  This build also
+  contains the pending 1.2.87 `+navcycle`, 1.2.88 `+navpreload` and 1.2.89
+  `+shorttitle`.
+
+## 1.2.89-EXPERIMENT+…+navpreload+shorttitle — 2026-12-11 (dev build)
+
+UI: the status-window heading is short again.  It used to print all of
+`LVNV_VERSION`, i.e. `757 LNAV/VNAV Plus v1.2.86-EXPERIMENT+destakeover+…`,
+which filled the whole first line.
+
+- `ShortVersion()` keeps only the numeric prefix of `LVNV_VERSION` (up to the
+  first `-`); the status window heading is now
+  `757 LNAV/VNAV Plus  v1.2.89`.  The log (`starting`, About) and the plugin
+  description keep the full experiment/feature string.
+- No behavior or test changes: **923 checks, 0 failures**, `ctest` 8/8.
+- Build: `build/dist/64/win.xpl` 3,668,409 B, sha
+  `2DAA3AE9…F5A382B`.  **Not deployed** (X-Plane running); 1.2.87
+  (`+navcycle`) and 1.2.88 (`+navpreload`) are also still pending and are
+  included in this build.
+
+## 1.2.88-EXPERIMENT+…+navcycle+navpreload — 2026-12-11 (dev build)
+
+Performance: build the navigation indexes at plugin start, not on the first
+route scan.  Live measurement of the lazy path (same files, same code):
+
+| Operation | Before | After preload |
+| --- | --- | --- |
+| First route resolve (index + earth_fix) | **793 ms** | **0.19 ms** |
+| Second resolve (cache) | 0.00 ms | 0.00 ms |
+| earth_fix.dat scan for one new fix | **387 ms** | 0 ms (indexed) |
+
+- `NavDatabase::preload()` builds one sorted index from `Waypoints.txt`
+  (311k rows), `Navaids.txt` (12.6k), `Airports.txt` (56k) and
+  `Resources/default data/earth_fix.dat` (241k).  Cap raised to 700k entries
+  (~11 MB).  `scanEarthFix()` is gone; `resolve()` no longer reads a file.
+- `CduRouteReader::preloadNavData()`, `CifpProcedureDatabase::preloadNavData()`
+  and `RouteReader::preloadNavData()` delegate to both databases; the plugin
+  calls it in `XPluginStart`.  The CDU and CIFP readers each own a
+  `NavDatabase`, so each builds its own copy: ~666 ms and ~11 MB per instance
+  (measured), total ~1.3 s / ~22 MB during loading; the flight loop does only
+  binary searches.  A shared index between the two is a possible follow-up.
+- cifp **34 -> 37**, **923 total**, 0 failures (671/48/37/25/27/12/58/45),
+  `ctest` 8/8.  New test: a temporary root with one row in each source,
+  preload, then resolve an earth_fix-only ident plus a waypoint and airport.
+  Fallback proof: removing `addEarthFixRows()` fails exactly the earth_fix
+  check.
+- Build: `build/dist/64/win.xpl` 3,667,557 B, sha
+  `66FA1B37…1DCEF1D93`.  **Not deployed** (X-Plane running); 1.2.87
+  (`+navcycle`) is also still pending and is included in this build.
+- Before this change the working tree was backed up as
+  `757LVNAVPlus-src-1.2.87-preindex.zip` (499,580 B) plus
+  `757LVNAVPlus-uncommitted-1.2.87-preindex.patch` (152,718 B).
+
+## 1.2.87-EXPERIMENT+…+ktrackseg+navcycle — 2026-12-11 (dev build)
+
+Feature: display the current navdata AIRAC cycle.
+
+- New header-only parser `src/navdata_cycle.h` reads the Navigraph
+  `cycle_info.txt` format (`AIRAC cycle : 2612` and
+  `Valid (from/to): 26/NOV/2026 - 23/DEC/2026`), with CRLF handling and
+  whitespace trimming.  A 4-digit cycle found on a later
+  `Valid for AIRAC cycle …` line is also accepted.
+- Lookup order at plugin start: `Custom Data/STSFF/navdata/cycle_info.txt`
+  (the FF757 navdata the route reader actually uses), then
+  `Custom Data/cycle_info.txt`, then `Resources/default data/cycle_info.txt`.
+  The status window shows the source label (`FF757 STSFF` / `Custom Data` /
+  `default`); if none is found it shows `NAVDATA : cycle info not found`.
+- Status window: new `NAVDATA : AIRAC 2612  26/NOV/2026 - 23/DEC/2026
+  [FF757 STSFF]` line below the title; window height 380 -> 400 px so the
+  extra line does not overlap the menu hint.  The log gets the same line at
+  start, e.g. `navdata: AIRAC 2612 (26/NOV/2026 - 23/DEC/2026) [FF757 STSFF]`.
+- guidance 667 -> **671**, **920 total**, 0 failures
+  (671/48/34/25/27/12/58/45), `ctest` 8/8.  New checks: cycle and validity
+  parsed from a CRLF `cycle_info.txt`, missing info stays empty, cycle
+  recovered from the `Valid for AIRAC cycle` line.  Fallback proof: forcing
+  the parser to return an empty result fails exactly the 3 positive checks.
+- Build: `build/dist/64/win.xpl` 3,658,903 B, sha
+  `28ADEB5E…AFF7C42A`.  **Not deployed** (X-Plane running); the live 1.2.86
+  stays until the next exit.
+
+## 1.2.86-EXPERIMENT+…+vnavrwy+ktrackseg — 2026-12-10 (deployed)
+
+LNAV: the mid-arc track-error gain is segmented so the roll-in lead's own
+pre-turn no longer commands a reverse bank.  Live NJ112 2026-12-10 (90.2 deg
+right corner, 185 kt): at arc 2 deg the aircraft was already 13-19 deg into the
+turn (track 262.9 vs tangent 243.5); the full kTrack 2.5 demanded
+`22 + 2.5*(-19.4) = -26 deg`, the FD 8 deg lead limiter held the bar 8 deg below
+the wings, the bank rolled 20.4 -> -2.4 deg (the left "correction"), then the
+tangent caught up and the aircraft rolled right again - the S-turn.
+
+- `+ktrackseg`: the mid-arc gain is 0.5 for the first ~22 % of the arc, then
+  smoothly blends to the configured main gain by ~44 % (smoothstep, computed
+  from `turnArcDeg / turnArcTotalDeg`).  The bank law itself
+  (`FdTurnArcBankDeg`) is unchanged; only its kTrack argument is scheduled.
+  The lead/roll-out windows keep the configured gain.
+- New key `lnav_turn_fd_k_track_entry` (default 0.5, clamp 0-4); live
+  `lnav_turn_fd_k_track` set to **1.4** per the user's choice (was 2.5).
+- Servo line adds `km=` (effective mid-arc gain; 0 outside the mid-arc).
+- guidance 662 -> **667**, **916 total**, 0 failures
+  (667/48/34/25/27/12/58/45), `ctest` 8/8.  New checks: entry 0.5 at arc 0,
+  0.5 through 20 deg of 90, ~0.97 at 30 deg, 1.4 by 40 deg, main gain when the
+  total is invalid.  Fallback proof: forcing the helper to return the main
+  gain fails exactly the 3 entry/blend checks.
+- Build: `build/dist/64/win.xpl` 3,660,066 B, sha
+  `4E81B29D…05769B21`.  Deployed after X-Plane exited; the 1.2.85 binary is
+  backed up as `win.xpl.bak-1.2.85` (`15E62E27…68A40B82`).  Live cfg:
+  `lnav_turn_fd_k_track=1.4`, `lnav_turn_fd_k_track_entry=0.5`.
+
+## 1.2.85-EXPERIMENT+…+shallowlead+vnavrwy — 2026-12-10 (dev build)
+
+VNAV: the descent profile is anchored on the runway/approach end, not on the
+last route constraint.  The ZSNJ STAR contains the missed approach after the
+runway: `FF06 1810 -> ZSNJ06 9700 -> NJ411 3940 -> NJ412 4930 -> NJ116 5910`.
+`BuildVnavProfile` built backwards from the last constraint (NJ116 5910), so
+the whole path sat ~4,000 ft high (FL200 live log: `path 41398 ft`, gradient
+-340 ft/NM) and VNAV stayed in `ROUTE HOLD`; the 5910A at SNQ is a floor, not
+a target.
+
+- `+vnavrwy`: the constraint list is truncated at the **lowest published
+  altitude** in the route (the last fix at that altitude), i.e. the
+  runway/approach end.  Later constraints (the go-around climb) no longer
+  shape the descent.  No missed approach in the route, or the last constraint
+  already the lowest -> no change.  The passed-constraint anchor behind the
+  aircraft is kept, so sequencing does not restart the path.
+- The A/B semantics is left exactly as 1.2.79 (A=ceiling, B=floor).  The 1.2.82
+  A=floor change was rolled back because it lifted the path to 42,000 ft; that
+  was the missed-approach end, now removed.  Whether A should become a floor
+  is a separate question to re-evaluate against the FMS path, not part of this
+  fix.
+- guidance 660 -> **662**, **911 total**, 0 failures
+  (662/48/34/25/27/12/58/45), `ctest` 8/8.  New regression: a route ending
+  with the ZSNJ missed approach, aircraft 10 NM before NJ112 at 9,000 ft,
+  must stay on the FF06-anchored path (not ROUTE HOLD).  Fallback proof:
+  removing the truncation fails exactly the 2 new checks.
+- Build: `build/dist/64/win.xpl` 3,659,505 B, sha
+  `15E62E27…68A40B82`.  **Not deployed** (X-Plane running).  1.2.84
+  (`+shallowlead`) was built but never deployed; 1.2.85 contains both changes.
+
+## 1.2.84-EXPERIMENT+…+vnavpseudo+shallowlead — 2026-12-10 (dev build)
+
+LNAV: shallow corners no longer start the turn a mile early.  Live PD302
+(2026-12-10, 29.8 deg right corner, 250-300 kt): the full 16.75 s roll-in lead
+opened the turn zone 2.1 NM before the fix, the wings were at 17 deg bank 1.2 NM
+out and 22 deg at the 0.7 NM tangent, and the track was already 14 deg into the
+turn at the tangent - visually a corner cut even though the radial error was
+only -0.10 NM.
+
+- `+shallowlead`: for corners `<= kShallowTurnMaxDeltaDeg` (45 deg) the
+  **nominal** FD roll-in lead is capped at the planned tangent distance
+  (`lnav_turn_shallow_lead_factor = 1.0`, 0 disables the cap).  The same capped
+  lead drives the zone opening distances and the feed-forward ramp, so the
+  weight still starts at 0 on the zone boundary.  A reversal keeps its own
+  (longer) lead, and an entry intercept may still extend the window from the
+  capped base (up to 2x) so a large entry error is not starved.
+- 90 deg corners are untouched: their tangent (e.g. 2.25 NM at 250 kt) is
+  longer than the full 1.19 NM lead, so `min()` never binds.  Cutting the lead
+  globally would leave them at ~13 deg bank at the tangent, fly wide and pin the
+  radial loop at the limit (the 1.2.74-1.2.76 failure).
+- New key `lnav_turn_shallow_lead_factor` (0-2, default 1.0); saved/loaded.
+- guidance 657 -> **660**, **909 total**, 0 failures
+  (660/48/34/25/27/12/58/45), `ctest` 8/8.  New regression: a 30 deg corner at
+  1.8 NM opens its zone with the cap off and stays closed with the cap on; a
+  90 deg corner keeps the zone open at the same distance.  Fallback proof:
+  disabling the cap fails exactly the 30 deg "capped" check.
+- Build: `build/dist/64/win.xpl` 3,658,993 B, sha
+  `8C0C97F6…9C996393`.  **Not deployed**: X-Plane was running at build time;
+  deploy per HANDOFF §3.3 after it exits.
+
+## 1.2.83-EXPERIMENT+destakeover+vnavtrack+…+rolloutremain+arcdone+alphaaoa+vsint+vnavpseudo — 2026-12-09 (dev build)
+
+LNAV: a completed fly-by arc is never held again; VNAV follows the profile
+with the measured AoA plus a VS integrator, and pseudo-fix sentinels no longer
+become altitude constraints.  This re-applies only the safe halves of the
+abandoned 1.2.81/82 work (tag `archive/1.2.82-abandoned`) and leaves the
+1.2.82 A/B semantics change out.
+
+- LNAV `+arcdone`: `TurnHoldStillNeeded(..., arcComplete)` returns false once
+  the planned arc has reached its far tangent, `turnHoldValid_` is cleared on
+  that frame, and both the sticky and the normal latch refuse to re-arm the
+  corner on the next frame.  Live NJ105 STAR 2026-12-06: the FMS sequenced
+  NJ112->NJ105 early, the latch kept `base` at the old leg's 244 while the
+  desired course sat on the new 334 leg, and the 60 deg track clamp turned the
+  discrepancy into a full circle (xtk -4.87 NM, CDI full scale).  The archive's
+  1.2.82 fix only guarded the sticky latch; the normal latch is guarded here as
+  well, and a regression flies a corner, re-projects the old fix ahead, and
+  checks that `base` follows the new leg on the next frame.
+- VNAV `+alphaaoa`: takeover feed-forward is `theta = gamma_req + alpha`
+  (`gamma_req = asin(reqVS / 60 / V)`), using `sim/flightmodel/position/alpha`
+  when plausible; the frozen level-flight bias remains the fallback and is
+  marked `(bias)` in the note.  Live 12-06 the bias was 3.28 deg at FL350 while
+  the descent alpha was ~2.2 deg, a ~1 deg model error = ~800 fpm.
+- VNAV `+vsint`: VS-error integral (`vnav_takeover_ki = 4e-5`,
+  `vnav_takeover_i_max_deg = 2`), frozen on gross errors (`|vsError| > 1200`),
+  cleared on engage, level-off and release.  Removes the P-only offset
+  (reqVS -2869 vs vs -2224, `pathErr` stuck at +965 ft).
+- VNAV `+vnavpseudo`: `FindVnavTarget` and `BuildVnavProfile` skip FF757
+  pseudo-fixes such as `(500)/(520)`.  Their 50000 ft sentinel altitude was read
+  as a crossing constraint and lifted the reverse-built path to 50025 ft.
+- **Not re-applied**: the 1.2.82 A/B semantics change (`AltAtOrAbove` as a
+  floor).  It was the cause of `path 39640 ft / dev -28520` and the takeover
+  never engaging; the 12-09 rollback to 1.2.79 already removed it.
+- Servo line: `pitch=`, `aoa=`, `g=`, `i=`; takeover note adds `g/a/i`.
+- guidance 637 -> **657**, **906 total**, 0 failures
+  (657/48/34/25/27/12/58/45), `ctest` 8/8.  Fallback proofs: forcing
+  `alphaValid=false` fails the 4 alpha checks; disabling the integral update
+  fails the 3 integral checks; removing the pseudo-fix filter fails the
+  sentinel check; removing both arcComplete guards and the `turnHoldValid_`
+  clear fails the NJ105 release check with `base = 90` instead of 19.1.
+- Build: `build/dist/64/win.xpl` 3,658,481 B, sha
+  `E68404E4…D089D2C727`.  Not deployed at build time; deploy per HANDOFF
+  §3.3 after X-Plane exits.
+
 ## 1.2.79-EXPERIMENT+destakeover+vnavtrack+…+leadintercept+rolloutremain — 2026-12-06 (deployed, flight-tested)
 
 LNAV: the wings no longer level before the corner is finished.

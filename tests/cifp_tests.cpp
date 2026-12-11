@@ -1,7 +1,10 @@
 #include "cifp_parser.h"
 #include "geo.h"
+#include "nav_database.h"
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -215,6 +218,52 @@ int main() {
             CHECK(arcs[0].exitIdent == "BBB" && arcs[0].centerIdent == "CCC",
                   "RF after a one-field row keeps its own fields");
         }
+    }
+
+    // --- NavDatabase preload indexes earth_fix at plugin start -------------
+    // The lazy path used to scan a 15 MB earth_fix.dat on the first route
+    // scan (~390 ms, live 2026-12-11).  preload() must cover both the FF757
+    // text files and earth_fix, and resolve() must then hit only memory.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "lvnv_nav_preload_test";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root / "Custom Data/STSFF/navdata", ec);
+        fs::create_directories(root / "Resources/default data", ec);
+        {
+            std::ofstream f(root / "Custom Data/STSFF/navdata/Waypoints.txt");
+            f << "FIX1,10.0,20.0\n";
+        }
+        {
+            std::ofstream f(root / "Custom Data/STSFF/navdata/Navaids.txt");
+            f << "NAV1,0,0,0,0,0,11.0,21.0\n";
+        }
+        {
+            std::ofstream f(root / "Custom Data/STSFF/navdata/Airports.txt");
+            f << "A,ZAAA,0,30.0,120.0\n";
+        }
+        {
+            std::ofstream f(root / "Resources/default data/earth_fix.dat");
+            f << "31.0 121.0 EFIX1\n";
+        }
+
+        NavDatabase db;
+        db.setRootPath(root.string() + "/");
+        db.preload();
+
+        std::vector<NavFix> out;
+        CHECK(db.resolve({"EFIX1"}, 31.0, 121.0, out) &&
+                  out.size() == 1 && out[0].valid,
+              "preload indexes earth_fix so a procedure fix resolves from memory");
+        CHECK(db.resolve({"FIX1"}, 10.0, 20.0, out) &&
+                  out.size() == 1 && out[0].valid,
+              "preload keeps the FF757 waypoint index");
+        CHECK(db.resolve({"ZAAA"}, 30.0, 120.0, out) &&
+                  out.size() == 1 && out[0].valid,
+              "preload keeps the airport index");
+
+        fs::remove_all(root, ec);
     }
 
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

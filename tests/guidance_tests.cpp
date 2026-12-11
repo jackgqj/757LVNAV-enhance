@@ -1,6 +1,7 @@
 #include "config.h"
 #include "geo.h"
 #include "guidance.h"
+#include "navdata_cycle.h"
 
 #include <cmath>
 #include <cstdio>
@@ -924,6 +925,224 @@ int main() {
             CHECK_NEAR(tko.requiredVsFpm, legacy.requiredVsFpm, 1.0,
                        "takeover reqVs equals the profile reqVs");
         }
+
+        // 17. Measured alpha replaces the frozen level-flight bias in the
+        // feed-forward: theta = gamma_req + alpha.  Live 12-06 the bias was
+        // 3.28 deg (learned at FL350) while the real alpha in the descent was
+        // ~2.2 deg, so the command asked for ~1 deg less nose-down than the
+        // path needed and the P loop held a ~600 fpm VS offset.
+        {
+            Guidance g; RouteSnapshot r = takeoverRoute(); AircraftState s = descentState();
+            s.alphaDeg = 2.0; s.alphaDegValid = true;
+            VnavResult vn = g.computeVnav(s, r, c);
+            CHECK(vn.alphaUsed, "valid alpha is used for the feed-forward");
+            CHECK_NEAR(vn.alphaDeg, 2.0, 1e-9, "result reports the alpha used");
+            CHECK_NEAR(vn.gammaReqDeg, -3.212, 0.05,
+                       "gamma_req is asin(VS/GS), not the flat VS-per-degree factor");
+            const double vsPerDeg = 1.767 * s.gsKts;
+            const double fb = (c.vnavTakeoverKp * (vn.requiredVsFpm - s.vsFpm)) / vsPerDeg;
+            const double expect = vn.gammaReqDeg + 2.0 + fb;
+            CHECK_NEAR(vn.pitchTargetDeg, expect, 0.02,
+                       "theta = gamma_req + measured alpha + Kp*vsError/vsPerDeg");
+            const double oldTarget = vn.pitchBiasDeg + vn.requiredVsFpm / vsPerDeg + fb;
+            CHECK(vn.pitchTargetDeg > oldTarget + 0.2,
+                  "alpha above the bias commands less nose-down than the old law");
+        }
+
+        // 18. The A/B switch restores the old bias-based law exactly.
+        {
+            Config noAlpha = c; noAlpha.vnavTakeoverAlphaFf = false;
+            Guidance g; RouteSnapshot r = takeoverRoute(); AircraftState s = descentState();
+            s.alphaDeg = 2.0; s.alphaDegValid = true;
+            VnavResult vn = g.computeVnav(s, r, noAlpha);
+            CHECK(!vn.alphaUsed, "vnav_takeover_alpha_ff=0 ignores the measured alpha");
+            CHECK_NEAR(vn.alphaDeg, vn.pitchBiasDeg, 1e-9, "fallback uses the bias");
+            const double vsPerDeg = 1.767 * s.gsKts;
+            const double fb =
+                (c.vnavTakeoverKp * (vn.requiredVsFpm - s.vsFpm)) / vsPerDeg;
+            const double expect = VsCommandToGammaDeg(vn.requiredVsFpm, s.gsKts) +
+                                  vn.pitchBiasDeg + fb;
+            CHECK_NEAR(vn.pitchTargetDeg, expect, 0.02,
+                       "bias fallback keeps the pre-1.2.81 law");
+        }
+
+        // 17b. A measured-alpha dropout must not step the feed-forward.
+        // Live 12-11 the AoA dataref jumped 6.49 -> 2.52 -> 6.49 within
+        // seconds; theta = gamma + alpha then stepped 3-4 deg and the
+        // elevator followed as an up/down oscillation.  1.5 s low-pass +
+        // 0.5 deg/s slew, holding below-bias samples and decaying to bias.
+        {
+            Guidance g; RouteSnapshot r = takeoverRoute(); AircraftState s = descentState();
+            s.alphaDeg = 5.5; s.alphaDegValid = true;
+            VnavResult a0 = g.computeVnav(s, r, c, 1.0);
+            CHECK(a0.takeover, "alpha filter test engages");
+            CHECK_NEAR(a0.alphaDeg, 5.5, 0.01,
+                       "the first valid sample initializes the alpha filter");
+            s.alphaDeg = 1.0;   // below the frozen bias (~1.6 deg)
+            VnavResult a1 = g.computeVnav(s, r, c, 1.0);
+            CHECK(a1.alphaDeg > 4.5,
+                  "a below-bias dropout is held, not applied as a 4 deg step");
+            CHECK(std::abs(a1.alphaDeg - a0.alphaDeg) <= 0.5 + 1e-6,
+                  "alpha feed-forward slews at 0.5 deg/s");
+            s.alphaDeg = 5.5;
+            VnavResult a2 = g.computeVnav(s, r, c, 1.0);
+            CHECK(a2.alphaDeg > a1.alphaDeg,
+                  "alpha recovers toward the measured value");
+            CHECK(a2.alphaDeg - a1.alphaDeg <= 0.5 + 1e-6,
+                  "alpha recovery is slew-limited");
+        }
+
+        // 19. VS-error integral removes the P-only offset: a persistent error
+        // keeps asking for more nose-down until the clamp, and the target moves
+        // monotonically.
+        {
+            Guidance g; RouteSnapshot r = takeoverRoute(); AircraftState s = descentState();
+            VnavResult first = g.computeVnav(s, r, c, 0.0);
+            CHECK_NEAR(first.pitchIntegralDeg, 0.0, 1e-12, "no integral with dt=0");
+            double prev = first.pitchTargetDeg;
+            bool monotonic = true;
+            for (int i = 0; i < 10; ++i) {
+                VnavResult vn = g.computeVnav(s, r, c, 1.0);
+                if (vn.pitchTargetDeg > prev + 1e-9) monotonic = false;
+                prev = vn.pitchTargetDeg;
+            }
+            const double expectI = 10.0 * c.vnavTakeoverKi *
+                                   (first.requiredVsFpm - s.vsFpm);
+            CHECK(monotonic, "a persistent VS error keeps lowering the command");
+            CHECK_NEAR(prev, first.pitchTargetDeg + expectI, 0.05,
+                       "integral = Ki * vsError * time");
+        }
+
+        // 20. The integral is clamped and never winds up past i_max.
+        {
+            Guidance g; RouteSnapshot r = takeoverRoute(); AircraftState s = descentState();
+            VnavResult vn;
+            for (int i = 0; i < 400; ++i) vn = g.computeVnav(s, r, c, 1.0);
+            CHECK_NEAR(vn.pitchIntegralDeg, -c.vnavTakeoverIntegralMaxDeg, 1e-6,
+                       "integral clamps at vnav_takeover_i_max_deg");
+        }
+
+        // 21. A gross error (aircraft has not responded yet) does not integrate,
+        // and a level-off clears the integral.
+        {
+            Guidance g; RouteSnapshot r = takeoverRoute(); AircraftState s = descentState();
+            g.computeVnav(s, r, c, 1.0);            // engage
+            VnavResult vn = g.computeVnav(s, r, c, 1.0);
+            const double held = vn.pitchIntegralDeg;
+            CHECK(held < 0.0, "normal tracking error integrates");
+            s.vsFpm = -100.0;                       // vsError ~ -2200 → gross
+            vn = g.computeVnav(s, r, c, 1.0);
+            CHECK_NEAR(vn.pitchIntegralDeg, held, 1e-9,
+                       "a gross VS error freezes the integral");
+            s.vsFpm = -2259.0;                      // back on speed, then level off
+            s.altFt = 5000.0; s.selectedAltFt = 5000.0; s.vsFpm = 0.0;
+            for (int i = 0; i < 3; ++i) vn = g.computeVnav(s, r, c, 0.5);
+            CHECK_NEAR(vn.pitchIntegralDeg, 0.0, 1e-12,
+                       "level-off clears the integral");
+        }
+    }
+
+    // FF757 pseudo-fixes such as (500) carry a 50000 ft sentinel altitude.
+    // They are not constraints: including one made the reverse-built path read
+    // 50025 ft here (live 12-06) and held ROUTE HOLD through the descent.
+    {
+        RouteSnapshot r;
+        r.valid = true;
+        r.sourceRoute = true;
+        r.wptCount = 3;
+        r.legCount = 2;
+        r.activeWpt = 1;
+        r.activeLeg = 0;
+        r.nextLeg = 1;
+        r.wpts.resize(3);
+        r.wpts[0].lat = 0.0; r.wpts[0].lon = 0.0; r.wpts[0].id = "AAA";
+        r.wpts[1].lat = 0.0; r.wpts[1].lon = 0.1; r.wpts[1].id = "(500)";
+        r.wpts[2].lat = 0.0; r.wpts[2].lon = 0.2; r.wpts[2].id = "BBB";
+        for (auto& w : r.wpts) w.posValid = true;
+        r.wpts[1].altFt = 50000;
+        r.wpts[1].altValid = true;
+        r.wpts[1].altConstraint = AltAt;
+        r.wpts[2].altFt = 2000;
+        r.wpts[2].altValid = true;
+        r.wpts[2].altConstraint = AltAt;
+        r.legs.resize(2);
+        r.legs[0] = RouteLeg{0, 0, 1, false};
+        r.legs[1] = RouteLeg{0, 1, 2, false};
+
+        Config pc = cfg;
+        pc.vnavDesTakeover = false;
+        pc.vnavPathProfile = true;
+        Guidance g;
+        AircraftState s = MakeState(0.0, 0.0, 90.0);
+        s.altFt = 8000.0;
+        s.vsFpm = -500.0;
+        s.gsKts = 300.0;
+        VnavResult vn = g.computeVnav(s, r, pc);
+        CHECK(vn.active && vn.source != "ROUTE HOLD",
+              "the (500) sentinel does not hold ROUTE HOLD");
+        CHECK(vn.targetAltFt < 10000.0,
+              "the profile follows the real 2000 ft end, not the 50000 ft sentinel");
+    }
+
+    // The route contains the missed approach after the runway.  The descent
+    // profile must be anchored on the runway/approach end (the lowest
+    // published altitude), not on the last route constraint: live ZSNJ
+    // 2026-12-10 had FF06 1810 -> ZSNJ06 9700 -> NJ411 3940 -> NJ412 4930 ->
+    // NJ116 5910, and building from NJ116 5910 lifted the path ~4,000 ft
+    // (FL200 path 41,398 ft, ROUTE HOLD through the descent).
+    {
+        RouteSnapshot r;
+        r.valid = true;
+        r.sourceRoute = true;
+        r.wpts.resize(7);
+        struct W { double lat, lon; int alt; const char* id; };
+        const W ws[7] = {
+            {31.562361, 118.748611, 2960, "NJ112"},
+            {31.648001, 118.685890, 2300, "NJ105"},
+            {31.683602, 118.752052, 1810, "FF06"},
+            {31.728097, 118.834794, 9700, "ZSNJ06"},
+            {31.869223, 119.100754, 3940, "NJ411"},
+            {31.945833, 119.045280, 4930, "NJ412"},
+            {31.760834, 118.697502, 5910, "NJ116"},
+        };
+        for (int i = 0; i < 7; ++i) {
+            r.wpts[i].lat = ws[i].lat;
+            r.wpts[i].lon = ws[i].lon;
+            r.wpts[i].id = ws[i].id;
+            r.wpts[i].posValid = true;
+            r.wpts[i].altFt = ws[i].alt;
+            r.wpts[i].altValid = true;
+            r.wpts[i].altConstraint = AltAt;
+        }
+        r.wptCount = 7;
+        r.legs.resize(6);
+        for (int i = 0; i < 6; ++i) r.legs[i] = RouteLeg{0, i, i + 1, false};
+        r.legCount = 6;
+        r.activeWpt = 0;    // NJ112, 10 NM ahead
+        r.activeLeg = 0;
+        r.nextLeg = 1;
+
+        // Inbound to NJ112 from the SNQ side (237.6 true); 10 NM before it.
+        const double inbound = 237.6;
+        double la = 0.0, lo = 0.0;
+        destinationPoint(ws[0].lat, ws[0].lon, normalize360(inbound + 180.0),
+                         10.0, la, lo);
+        AircraftState s = MakeState(la, lo, inbound);
+        s.altFt = 9000.0;
+        s.gsKts = 250.0;
+        s.vsFpm = -500.0;
+        s.pitchDeg = 2.0;
+        s.pitchDegValid = true;
+
+        Config pc = cfg;
+        pc.vnavDesTakeover = false;
+        pc.vnavPathProfile = true;
+        Guidance g;
+        VnavResult vn = g.computeVnav(s, r, pc);
+        CHECK(vn.active && vn.pathBased && vn.source != "ROUTE HOLD",
+              "profile is anchored on the approach end, not the missed approach");
+        CHECK(vn.targetAltFt < 8500.0,
+              "the target is the FF06-anchored descent, not the missed-approach end");
     }
 
     // Implausible low altitude at high altitude must not command a dive.
@@ -3143,6 +3362,8 @@ int main() {
               "max distance 0 disables the hold");
         CHECK(!TurnHoldStillNeeded(std::nan(""), 47.0, 1.0, 2.0, 3.0),
               "no outbound course: no hold");
+        CHECK(!TurnHoldStillNeeded(30.0, 47.0, 1.0, 2.0, 3.0, true),
+              "arc already complete: never hold the corner a second time");
 
         Config c = cfg;
         c.lnavTurnMode = 1.0;
@@ -3212,6 +3433,121 @@ int main() {
         ln = g.computeLnav(MakeState(la, lo, 29.0), r, cdi, c);
         CHECK(!ln.flybyArcActive, "hold releases once the wings are on course");
         CHECK_NEAR(ln.baseCourseMagDeg, 30.0, 2.0, "new leg owns the aircraft");
+
+        // A completed arc must not be held again on the next frame even when
+        // the roll-out is 3.5 deg short and the corner fix still reads ahead in
+        // a renumbered LEGS list (live NJ105 STAR).  Without the arcComplete
+        // release the hold stays on and base remains on the old leg, which is
+        // what fed the circle.
+        {
+            Guidance g2;
+            r.activeWpt = 1;
+            r.activeLeg = 0;
+            r.nextLeg = 1;
+            arcPt(40.0, la, lo);
+            g2.computeLnav(MakeState(la, lo, 50.0), r, cdi, c);  // latch the corner
+            r.activeWpt = 2;
+            r.activeLeg = 1;
+            r.nextLeg = 2;
+            g2.computeLnav(MakeState(la, lo, 50.0), r, cdi, c);  // FMS sequence
+            arcPt(62.0, la, lo);
+            const LnavResult l1 =
+                g2.computeLnav(MakeState(la, lo, 33.5), r, cdi, c);
+            // A rescan re-projects the old corner fix ahead again even though
+            // the arc is already complete.  Without the arcComplete release the
+            // sticky latch keeps the old leg and base stays at 90.
+            r.wpts[1].lon = 1.08;
+            const LnavResult l2 =
+                g2.computeLnav(MakeState(la, lo, 33.5), r, cdi, c);
+            CHECK_NEAR(l1.baseCourseMagDeg, 90.0, 3.0,
+                       "the last arc frame still flies the corner");
+            CHECK_NEAR(l2.baseCourseMagDeg, 19.1, 3.0,
+                       "arc complete releases the corner on the next frame");
+        }
+    }
+
+    // --- Shallow-corner roll-in lead cap (live PD302 2026-12-10) ------------
+    // A 30 deg corner at 250 kt has a 0.6 NM tangent but needs ~17 s to roll
+    // to 22 deg; the uncapped lead opened the turn zone 2.0 NM before the fix
+    // and the aircraft was already 14 deg into the turn at the tangent.  The
+    // cap holds the nominal lead to the tangent distance.  A 90 deg corner's
+    // tangent is longer than the full lead and must keep the old window.
+    {
+        Config c = cfg;
+        c.lnavTurnMode = 1.0;
+        c.lnavTurnBankDeg = 22.0;
+        c.lnavTurnBankHighDeg = 22.0;
+        c.lnavTurnLeadFactor = 1.0;
+        c.lnavBankRateDegPerSec = 3.0;
+
+        auto cornerRoute = [](double outboundDeg) {
+            RouteSnapshot r;
+            r.valid = true;
+            r.sourceRoute = true;
+            r.wpts.resize(3);
+            r.wpts[0].lat = 0.0; r.wpts[0].lon = 0.0; r.wpts[0].id = "AAA";
+            r.wpts[1].lat = 0.0; r.wpts[1].lon = 1.0; r.wpts[1].id = "BBB";
+            destinationPoint(0.0, 1.0, outboundDeg, 1.0,
+                             r.wpts[2].lat, r.wpts[2].lon);
+            r.wpts[2].id = "CCC";
+            for (auto& w : r.wpts) w.posValid = true;
+            r.wptCount = 3;
+            r.legs.resize(2);
+            r.legs[0] = RouteLeg{0, 0, 1, false};
+            r.legs[1] = RouteLeg{0, 1, 2, false};
+            r.legCount = 2;
+            r.activeWpt = 1;
+            r.activeLeg = 0;
+            r.nextLeg = 1;
+            return r;
+        };
+        auto inboundState = [](double distNm) {
+            double la = 0.0, lo = 0.0;
+            destinationPoint(0.0, 1.0, 270.0, distNm, la, lo);
+            AircraftState s = MakeState(la, lo, 90.0);
+            s.gsKts = 250.0;
+            return s;
+        };
+
+        CdiInput cdi;
+        Config capped = c;
+        capped.lnavTurnShallowLeadFactor = 1.0;
+        Config uncapped = c;
+        uncapped.lnavTurnShallowLeadFactor = 0.0;
+
+        const RouteSnapshot r30 = cornerRoute(60.0);   // 090 -> 060, 30 deg left
+        Guidance gCap, gOld;
+        const LnavResult lnCap =
+            gCap.computeLnav(inboundState(1.8), r30, cdi, capped);
+        const LnavResult lnOld =
+            gOld.computeLnav(inboundState(1.8), r30, cdi, uncapped);
+        CHECK(lnOld.turnZone == 1,
+              "uncapped shallow corner opens the turn zone early");
+        CHECK(lnCap.turnZone == 0,
+              "shallow lead is capped at the tangent distance");
+
+        const RouteSnapshot r90 = cornerRoute(0.0);    // 090 -> 000, 90 deg left
+        Guidance g90;
+        const LnavResult ln90 =
+            g90.computeLnav(inboundState(1.8), r90, cdi, capped);
+        CHECK(ln90.turnZone == 1, "90 deg corner keeps its full roll-in lead");
+    }
+
+    // --- Segmented mid-arc kTrack (live NJ112 2026-12-10 S-turn) ------------
+    // The roll-in lead leaves the aircraft 13-19 deg ahead of the tangent at
+    // arc entry; the full gain commands a reverse bank there.  Low entry gain,
+    // smooth blend to the configured main gain by ~44 % of the arc.
+    {
+        CHECK_NEAR(FdTurnBankKTrackAt(0.5, 1.4, 0.0, 90.0), 0.5, 1e-9,
+                   "entry gain at the start of the arc");
+        CHECK_NEAR(FdTurnBankKTrackAt(0.5, 1.4, 20.0, 90.0), 0.5, 0.01,
+                   "entry gain through the first ~22 %");
+        const double mid = FdTurnBankKTrackAt(0.5, 1.4, 30.0, 90.0);
+        CHECK(mid > 0.8 && mid < 1.1, "smooth blend in the middle");
+        CHECK_NEAR(FdTurnBankKTrackAt(0.5, 1.4, 40.0, 90.0), 1.4, 1e-9,
+                   "full gain after the blend");
+        CHECK_NEAR(FdTurnBankKTrackAt(0.5, 1.4, 10.0, 0.0), 1.4, 1e-9,
+                   "no turn total: keep the main gain");
     }
 
     // --- Shallow corner banked like a real turn (live 2026-12-03 06:4x, AND) --
@@ -3598,6 +3934,20 @@ int main() {
         ln = g3.computeLnav(MakeState(0.0, -Rdeg - 0.06, 90.0), r, cdi, cfg);
         CHECK_NEAR(std::abs(ln.xtkNm), 0.45, 0.05,
                    "a matching CDI keeps lending its cross-track");
+    }
+
+    // --- Navdata cycle display (cycle_info.txt) ---------------------------
+    {
+        const NavdataCycleInfo c = ParseNavdataCycleInfo(
+            "AIRAC cycle    : 2612\r\nVersion        : 1\r\n"
+            "Valid (from/to): 26/NOV/2026 - 23/DEC/2026\r\n");
+        CHECK(c.cycle == "2612", "AIRAC cycle parsed from cycle_info.txt");
+        CHECK(c.valid == "26/NOV/2026 - 23/DEC/2026",
+              "validity period parsed and trimmed");
+        CHECK(ParseNavdataCycleInfo("no cycle here").cycle.empty(),
+              "missing cycle info stays empty");
+        CHECK(ParseNavdataCycleInfo("Valid for AIRAC cycle 2613").cycle == "2613",
+              "falls back to the validity line's cycle");
     }
 
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

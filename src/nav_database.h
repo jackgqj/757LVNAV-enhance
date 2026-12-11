@@ -27,10 +27,16 @@ public:
     bool resolve(const std::vector<std::string>& idents, double anchorLat,
                  double anchorLon, std::vector<NavFix>& out);
 
+    // Build the whole index (FF757 text files + X-Plane earth_fix.dat) up
+    // front.  Called once from the plugin start so no route scan ever reads a
+    // 9-15 MB file on the flight loop.  resolve() still builds lazily if a
+    // tool/test does not call this.
+    void preload();
+
 private:
     // One records-table entry of the in-memory navdata index.  Kept compact
-    // (16 bytes) because the FF757 navdata holds ~380,000 fixes; the full
-    // index is about 6 MB, well below the memory budget.
+    // (16 bytes) because the combined FF757 + earth_fix set holds ~570,000
+    // fixes; the full index is about 9 MB, well below the memory budget.
     struct FixEntry {
         char id[6];   // upper-case ident, max 5 chars + terminator
         float lat;
@@ -38,18 +44,15 @@ private:
     };
 
     // Builds the in-memory index once per session: one sequential read of
-    // Waypoints.txt / Navaids.txt / Airports.txt instead of a full scan per
-    // unresolved ident.
+    // Waypoints.txt / Navaids.txt / Airports.txt / earth_fix.dat instead of a
+    // full scan per unresolved ident.
     void ensureIndex();
     void addIndexRows(const std::string& path, int identField, int latField,
                       int lonField, bool airportRowsOnly);
-    void indexLookup(const std::string& ident);
-
     // X-Plane's own fix database; contains computed procedure fixes (e.g. RF
-    // arc centres such as CFBRK) that the FF757 navdata does not carry.  Kept
-    // lazy (not indexed) because it is 14 MB and only needed for fixes that
-    // the FF757 navdata cannot resolve.
-    bool scanEarthFix(const std::vector<std::string>& wanted);
+    // arc centres such as CFBRK) that the FF757 navdata does not carry.
+    void addEarthFixRows(const std::string& path);
+    void indexLookup(const std::string& ident);
 
     std::string root_;
     std::string lastError_;

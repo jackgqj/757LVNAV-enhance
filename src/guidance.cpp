@@ -1,9 +1,25 @@
 #include "guidance.h"
 
 // ===================================================================
-// LNAV MODULE — AI WARNING
-// 致AI的一个警告：如果用户给你的指令是搞VNAV，请不要动LNAV。
-// If the user's instruction is about VNAV, do not modify LNAV.
+// LNAV / VNAV 范围速查（本文件同时装着两边，动手前先看这张表）
+// -------------------------------------------------------------------
+// LNAV（横向制导，冻结区）：
+//     placeholderIdent / currentMagTrack / clampCourseError   L30-L47
+//     kMinLegNm（短腿重建判据）                                L255
+//     DistanceToDestination + updateRnp（RNP/ANP）             L487-L545
+//     Guidance::computeLnav                                    L547-L2034
+// VNAV（纵向制导，唯一该改的地方）：
+//     VnavTarget / FindVnavTarget                              L50-L127
+//     SpeedTarget / FindSpeedTarget                            L128-L214
+//     垂直剖面 helpers（Zibo-style profile）                    L216-L429
+//     Guidance::releaseVnavTakeover                            L478-L486
+//     Guidance::computeVnav                                    L2035-L2781
+// 共享：Guidance::reset（L431-L477）—— 两区状态都在这儿复位，
+//     动它必须同时确认横向与纵向都没变。
+// -------------------------------------------------------------------
+// 致AI的一个警告：如果用户给你的指令是搞VNAV，请不要动上面 LNAV 区里的任何东西。
+// If the user's instruction is about VNAV, do not modify the LNAV blocks.
+// 行号是 2026-12-06 的快照，冲突时以符号名为准。
 // ===================================================================
 
 #include "geo.h"
@@ -47,6 +63,9 @@ double lerp(double a, double b, double t) {
     return a + (b - a) * t;
 }
 
+// ==================== VNAV 区开始：纵向目标与剖面（L50-L429）====================
+// 下面到 L429 全是纵向的东西：EO/DES 目标点、目标速度、垂直剖面顶点与求解。
+// 横向（LNAV）不会调用这里的任何函数，改这里不需要看 LNAV。
 struct VnavTarget {
     bool valid = false;
     int index = -1;
@@ -97,6 +116,11 @@ VnavTarget FindVnavTarget(const RouteSnapshot& route, const AircraftState& state
             cum += distanceNm(prev->lat, prev->lon, w->lat, w->lon);
         }
         if (cum > kMaxPlausibleTargetNm) break;
+        // FF757 pseudo-fixes such as (500)/(520) carry the airport reference
+        // position plus a 50000 ft placeholder altitude.  They are not fixes
+        // and must never become a vertical target: live 12-06 the profile read
+        // 50025 ft at the aircraft from the (500) sentinel.
+        if (placeholderIdent(w->id)) continue;
         if (!w->altValid) continue;
         if (std::abs(static_cast<double>(w->altFt) - state.altFt) < 100.0) continue;
         if (cum < minDistance) continue;
@@ -252,7 +276,10 @@ constexpr double kVnavProfileAngleTauSec = 15.0;
 // raised NAV UNABLE RNP 14.6/2.0 and (with the cross-track safety net) rolled
 // into a 25 deg intercept away from the SID.  Below this length the line is
 // rebuilt from the FMS CDI course instead.
+// ---- LNAV 区（夹在 VNAV 常量中间，历史原因）：短腿判据 ----
+// 短于这个长度的腿不能定义航向线，改用 FMS CDI 航向重建。属横向逻辑。
 constexpr double kMinLegNm = 0.5;
+// ---- LNAV 区结束，下面继续 VNAV 的剖面结构 ----
 
 struct VnavProfileVertex {
     double distNm = 0.0;    // along the route from the aircraft
@@ -311,11 +338,36 @@ VnavProfile BuildVnavProfile(const RouteSnapshot& route, const AircraftState& st
             cum += seg;
         }
         if (cum > 500.0) break;   // same plausible lookahead as the legacy target
+        // The 50000 ft sentinel on an FF757 pseudo-fix is not a crossing
+        // constraint.  Including it made the whole reverse-built idle path sit
+        // at 50000 ft (live 12-06: path 50025 ft here), so it must be skipped
+        // exactly like any other non-fix id.
+        if (placeholderIdent(w->id)) continue;
         if (!w->altValid) continue;
         if (w->altFt < -1000 || w->altFt > 60000) continue;
         cs.push_back({i, cum, w->altFt, w->altConstraint});
     }
     if (cs.empty()) return p;
+
+    // Anchor the descent on the runway/approach end: the route often contains
+    // the missed approach after the runway and its first constraint is a
+    // climb, not a descent.  Live ZSNJ STAR 2026-12-10 had
+    //   FF06 1810 -> ZSNJ06 9700 -> NJ411 3940 -> NJ412 4930 -> NJ116 5910,
+    // and building from the last constraint (NJ116 5910) lifted the whole
+    // path by ~4,000 ft (FL200: path 41,398 ft, before TOD forever).  The
+    // runway/approach end is the lowest published altitude in the route;
+    // constraints after it belong to the go-around and must not shape the
+    // descent.  If the route has no missed approach and the last constraint is
+    // the lowest, this is a no-op.
+    size_t endPos = 0;
+    for (size_t k = 1; k < cs.size(); ++k) {
+        if (cs[k].altFt < cs[endPos].altFt) {
+            endPos = k;
+        } else if (cs[k].altFt == cs[endPos].altFt) {
+            endPos = k;   // keep the last equal-altitude fix (the runway end)
+        }
+    }
+    cs.resize(endPos + 1);
 
     // Keep the last passed exact constraint as a vertex behind the aircraft.
     // When the FMS sequences a waypoint, dropping it would restart the path
@@ -327,6 +379,7 @@ VnavProfile BuildVnavProfile(const RouteSnapshot& route, const AircraftState& st
         for (int k = route.activeWpt - 1; k >= 0 && k >= route.activeWpt - 5; --k) {
             const RouteWaypoint* prev = route.waypoint(k);
             if (!prev || !prev->posValid || !prev->altValid) continue;
+            if (placeholderIdent(prev->id)) continue;
             if (prev->altConstraint != AltAt) continue;
             const double behind =
                 distanceNm(state.lat, state.lon, prev->lat, prev->lon);
@@ -428,6 +481,8 @@ bool VnavProfileAt(const VnavProfile& p, double distNm, double* altFt,
 
 } // namespace
 
+// ==================== 共享区：两区状态复位（L431-L477）====================
+// reset() 同时清 LNAV 与 VNAV 的成员，改这里等于同时动两边。
 void Guidance::reset() {
     cdiSign_ = 1;
     cdiDisagreeCount_ = 0;
@@ -460,6 +515,7 @@ void Guidance::reset() {
     turnHoldLeg_ = -1;
     turnHoldOutboundMag_ = 0.0;
     turnHoldRadiusNm_ = 0.0;
+    arcCompleteLast_ = false;
     synthCourse_.reset();
     vnavPathHeld_ = false;
     vnavPathErrorFt_ = 0.0;
@@ -469,19 +525,28 @@ void Guidance::reset() {
     vnavPitchBiasInit_ = false;
     vnavPitchBiasDeg_ = 0.0;
     vnavTakeoverReleaseSec_ = 0.0;
+    vnavPitchIntegralDeg_ = 0.0;
+    vnavAlphaFilteredDeg_ = 0.0;
+    vnavAlphaEffectiveDeg_ = 0.0;
+    vnavAlphaFilterInit_ = false;
     vnavBeforeTodHeld_ = false;
     vnavLastSelectedAltFt_ = 0.0;
     vnavProfileAngleDeg_ = 3.0;
     vnavProfileAngleInit_ = false;
 }
 
+// ==================== VNAV 区（续）：接管释放 ====================
 void Guidance::releaseVnavTakeover() {
     vnavTakeoverHeld_ = false;
     vnavTakeoverReleaseSec_ = 0.0;
+    vnavPitchIntegralDeg_ = 0.0;
+    vnavAlphaFilterInit_ = false;
     vnavPathHeld_ = false;
     vnavPathErrorFt_ = 0.0;
 }
 
+// ==================== LNAV 区（续）：RNP / ANP 与到目的地距离 ====================
+// 只服务横向精度显示与 RNP UNABLE 判定，纵向不用。
 // Remaining route distance from a waypoint to the destination, seeded with
 // the distance from the aircraft to that waypoint.
 namespace {
@@ -544,6 +609,10 @@ void Guidance::updateRnp(const Config& cfg, double absLateralErrNm,
     out.rnpUnable = rnpUnable_;
 }
 
+// ==================== LNAV 区主体：横向制导（L547-L2034）====================
+// computeLnav：航线跟随、fly-by 弧、RF 弧、FD 主导转弯律、切点误差、
+// 改出（按剩余转角）、跨航迹安全网、转弯保持、序列判定。
+// 改 VNAV 时不要进这个函数；它下面的 computeVnav 才是纵向入口。
 LnavResult Guidance::computeLnav(const AircraftState& state,
                                  const RouteSnapshot& route,
                                  const CdiInput& cdi,
@@ -746,10 +815,15 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                                    holdEnd->lon),
                         kTurnHoldReleaseDeg,
                         std::max(kTurnHoldMaxDistNm,
-                                 kTurnHoldMaxRadiusFactor * turnHoldRadiusNm_));
+                                 kTurnHoldMaxRadiusFactor * turnHoldRadiusNm_),
+                        arcCompleteLast_);
                 }
             }
-            if (ahead || turnHold) {
+            // An arc that finished last frame is never held again, even when
+            // the FMS renumbered its LEGS list and the old fix still reads as
+            // ahead: holding it would keep the old leg's base course in the
+            // correction, which is exactly the NJ105 STAR loop.
+            if ((ahead && !arcCompleteLast_) || turnHold) {
                 guideLeg = latchedLeg_;
                 guideNext = (latchedLeg_ + 1 < route.legCount) ? latchedLeg_ + 1 : -1;
                 latched = true;
@@ -765,7 +839,8 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
 
         // Normal latch when the FMS has just sequenced early.  Never latch
         // onto an RF leg; RF legs bypass the latch above.
-        if (!latched && !activeIsRf && cfg.lnavTurnLatch && route.activeLeg > 0) {
+        if (!latched && !activeIsRf && cfg.lnavTurnLatch && route.activeLeg > 0 &&
+            !arcCompleteLast_) {
             const int candidate = route.activeLeg - 1;
             const RouteLeg* candidateLeg = route.leg(candidate);
             const double delta = turnAngleDeg(candidate, route.activeLeg);
@@ -1598,17 +1673,49 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                                     cfg.lnavBankRateDegPerSec,
                                     cfg.lnavTurnFdMaxLeadDeg),
                                 cfg.lnavTurnFdRollInLagSec);
+                            double reversalLeadSec = 0.0;
                             if (cfg.lnavTurnMode > 0.0 &&
                                 sign * state.bankDeg < 0.0) {
                                 const double rollRate =
                                     FdTurnEffectiveRollRateDegPerSec(
                                         cfg.lnavBankRateDegPerSec,
                                         cfg.lnavTurnFdMaxLeadDeg);
-                                const double reversalSec =
+                                reversalLeadSec =
                                     (flyByBankDeg(cfg, state.gsKts) *
                                          FdTurnArcBankScale(absDelta) +
                                      std::abs(state.bankDeg)) / rollRate;
-                                leadSec = std::max(leadSec, reversalSec);
+                                leadSec = std::max(leadSec, reversalLeadSec);
+                            }
+                            // A shallow corner's tangent is shorter than the
+                            // time needed to roll to the arc bank, so the full
+                            // roll-in lead puts the aircraft into the turn
+                            // before the tangent (live PD302 2026-12-10: a
+                            // 29.8 deg corner opened at 2.1 NM, track was
+                            // already 14 deg into the turn at the 0.7 NM
+                            // tangent).  Cap the NOMINAL lead at the tangent
+                            // distance.  A reversal still keeps its own lead,
+                            // and the intercept extension below starts from the
+                            // capped base so a large entry error can still open
+                            // the window.  Corners above kShallowTurnMaxDeltaDeg
+                            // keep the full lead: their tangent is longer than
+                            // the roll-in and must not be shortened.
+                            double interceptBaseSec =
+                                cfg.lnavTurnFdRollInLeadSec;
+                            if (cfg.lnavTurnMode > 0.0 &&
+                                absDelta <= kShallowTurnMaxDeltaDeg &&
+                                cfg.lnavTurnShallowLeadFactor > 0.0) {
+                                const double gsNmPerSec = std::max(
+                                    state.gsKts * kMpsPerKt / kMetersPerNm,
+                                    1.0e-3);
+                                const double capSec =
+                                    tangent / gsNmPerSec *
+                                    cfg.lnavTurnShallowLeadFactor;
+                                if (capSec > 0.0 && capSec < leadSec) {
+                                    leadSec =
+                                        std::max(reversalLeadSec, capSec);
+                                    interceptBaseSec =
+                                        std::min(interceptBaseSec, leadSec);
+                                }
                             }
                             // An entry still intercepting the inbound line
                             // needs the lead window to cover the intercept
@@ -1624,12 +1731,11 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                                 normalize180(courseTrue - state.trackTrueDeg),
                                 sign,
                                 ArcTurnRateDegPerSec(state.gsKts, radius),
-                                cfg.lnavTurnFdRollInLeadSec);
+                                interceptBaseSec);
                             leadSec = std::max(
                                 leadSec,
-                                std::min(cfg.lnavTurnFdRollInLeadSec +
-                                             interceptSec,
-                                         2.0 * cfg.lnavTurnFdRollInLeadSec));
+                                std::min(interceptBaseSec + interceptSec,
+                                         2.0 * interceptBaseSec));
                             const double leadNm = cfg.lnavTurnMode > 0.0
                                 ? state.gsKts * kMpsPerKt * leadSec /
                                       kMetersPerNm
@@ -1896,7 +2002,11 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     // may already have sequenced before the corner was ever
                     // latched.  Cleared as soon as the arc completes, so a
                     // corner is never held twice.
-                    turnHoldValid_ = out.flybyArcActive &&
+                    const bool arcComplete =
+                        out.turnArcTotalDeg > 0.0 &&
+                        out.turnArcDeg >= out.turnArcTotalDeg - 0.5;
+                    arcCompleteLast_ = arcComplete;
+                    turnHoldValid_ = !arcComplete && out.flybyArcActive &&
                                      turnProgress < 0.98 && haveNext;
                     turnHoldLeg_ = guideLeg;
                     turnHoldOutboundMag_ =
@@ -2032,6 +2142,10 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
     return out;
 }
 
+// ==================== LNAV 区到此结束 ↑↑↑ ====================
+// ==================== VNAV 区主体：纵向制导（L2035-L2781）====================
+// computeVnav：垂直剖面跟踪、DES 接管、速度模式、VNAV SPD 的俯仰权限。
+// 纵向改动都落在本函数与上面的 VNAV helpers 里，横向不经过这里。
 VnavResult Guidance::computeVnav(const AircraftState& state,
                                  const RouteSnapshot& route,
                                  const Config& cfg,
@@ -2298,9 +2412,11 @@ VnavResult Guidance::computeVnav(const AircraftState& state,
                             vnavPathHeld_ = false;
                             vnavPathErrorFt_ = 0.0;
                             vnavTakeoverReleaseSec_ = 0.0;
+                            vnavPitchIntegralDeg_ = 0.0;
                         }
                     } else if (levelOff && vnavTakeoverReleaseSec_ >= 1.0) {
                         vnavTakeoverHeld_ = false;
+                        vnavPitchIntegralDeg_ = 0.0;
                     }
 
                     if (vnavTakeoverHeld_) {
@@ -2313,19 +2429,93 @@ VnavResult Guidance::computeVnav(const AircraftState& state,
                         out.vsErrorFpm = vsError;
                         if (mcpLevelOff) out.targetAltFt = selectedAlt;
                         else if (pastEndLevelOff) out.targetAltFt = profile.endAltFt;
-                        const double thetaFf = reqVsHold / vsPerDeg;
+                        // Feed-forward is theta = gamma_req + alpha, pure
+                        // kinematics.  alpha is the measured AoA when the sim
+                        // publishes one; the frozen level-flight bias is only
+                        // the fallback.  The bias was learned in level flight at
+                        // cruise and is held through the descent, but alpha
+                        // moves ~1 deg between FL350 cruise and a 250 kt
+                        // descent - ~800 fpm of model error, which the P-only
+                        // loop turned into a permanent VS offset (live 12-06:
+                        // reqVS -2869, vs -2224 for the whole descent).
+                        const double gammaReqDeg = VsCommandToGammaDeg(reqVsHold, gs);
+                        const double alphaMeas = clampd(state.alphaDeg, -5.0, 12.0);
+                        // Guard the measured alpha against a dead or wrong
+                        // dataref: alpha and the frozen bias describe the same
+                        // physical angle and can only differ by a couple of
+                        // degrees across the envelope, so a 4 deg disagreement
+                        // means the measurement is not usable.
+                        const bool alphaValid =
+                            cfg.vnavTakeoverAlphaFf && state.alphaDegValid &&
+                            (!vnavPitchBiasInit_ ||
+                             std::abs(alphaMeas - vnavPitchBiasDeg_) <= 4.0);
+                        // Smooth the alpha feed-forward.  The dataref steps
+                        // between ~6.5 and ~2.5 deg (live 12-11), and using it
+                        // raw made theta = gamma + alpha jump 3-4 deg; the
+                        // elevator followed as an up/down oscillation.  A 1.5 s
+                        // low-pass plus a 0.5 deg/s slew keeps the command
+                        // continuous.  Samples below the frozen bias are
+                        // treated as dropouts: hold the last filtered value and
+                        // decay toward the bias, never pull the nose down
+                        // instantly.
+                        const double step = clampd(dtSec > 0.0 ? dtSec : 0.05, 0.0, 0.5);
+                        bool alphaJustInit = false;
+                        if (!vnavAlphaFilterInit_) {
+                            vnavAlphaFilterInit_ = true;
+                            vnavAlphaFilteredDeg_ =
+                                alphaValid ? alphaMeas : vnavPitchBiasDeg_;
+                            vnavAlphaEffectiveDeg_ = vnavAlphaFilteredDeg_;
+                            alphaJustInit = true;
+                        }
+                        if (!alphaJustInit && alphaValid &&
+                            alphaMeas >= vnavPitchBiasDeg_) {
+                            const double k = 1.0 - std::exp(-step / 1.5);
+                            vnavAlphaFilteredDeg_ +=
+                                (alphaMeas - vnavAlphaFilteredDeg_) * k;
+                        }
+                        const double alphaTarget =
+                            (alphaValid && alphaMeas >= vnavPitchBiasDeg_)
+                                ? vnavAlphaFilteredDeg_
+                                : vnavPitchBiasDeg_;
+                        if (!alphaJustInit) {
+                            const double maxAlphaStep = 0.5 * step;
+                            vnavAlphaEffectiveDeg_ = clampd(
+                                alphaTarget,
+                                vnavAlphaEffectiveDeg_ - maxAlphaStep,
+                                vnavAlphaEffectiveDeg_ + maxAlphaStep);
+                        }
+                        const double alphaUsed = vnavAlphaEffectiveDeg_;
+                        const double thetaFf = gammaReqDeg + alphaUsed;
                         const double thetaFb =
                             (cfg.vnavTakeoverKp * vsError -
                              cfg.vnavTakeoverKdSec *
                                  clampd(state.vsAccelFpmPerSec, -1000.0, 1000.0)) /
                             vsPerDeg;
+                        // VS-error integral.  Held only while the path is being
+                        // flown: no integration at a level-off (the command is
+                        // 0 there and would wind up), none on a gross error
+                        // (before the aircraft has responded), and a hard clamp
+                        // so a stuck axis cannot bank pitch authority forever.
+                        if (levelOff) {
+                            vnavPitchIntegralDeg_ = 0.0;
+                        } else if (dtSec > 0.0 && std::abs(vsError) < 1200.0) {
+                            vnavPitchIntegralDeg_ = clampd(
+                                vnavPitchIntegralDeg_ +
+                                    cfg.vnavTakeoverKi * vsError * dtSec,
+                                -cfg.vnavTakeoverIntegralMaxDeg,
+                                cfg.vnavTakeoverIntegralMaxDeg);
+                        }
                         const double thetaTarget =
-                            clampd(vnavPitchBiasDeg_ + thetaFf + thetaFb,
+                            clampd(thetaFf + thetaFb + vnavPitchIntegralDeg_,
                                    -cfg.vnavTakeoverMaxPitchDeg,
                                    cfg.vnavTakeoverMaxPitchDeg);
                         out.takeover = true;
                         out.pitchTargetDeg = thetaTarget;
                         out.pitchBiasDeg = vnavPitchBiasDeg_;
+                        out.gammaReqDeg = gammaReqDeg;
+                        out.alphaDeg = alphaUsed;
+                        out.alphaUsed = alphaValid;
+                        out.pitchIntegralDeg = vnavPitchIntegralDeg_;
                         out.pathBased = true;
                         out.passThrough = false;
                         out.pathHeld = true;
@@ -2334,10 +2524,14 @@ VnavResult Guidance::computeVnav(const AircraftState& state,
                         char tnote[260];
                         std::snprintf(tnote, sizeof(tnote),
                                       "VNAV TAKEOVER %.0f ft (dev %+.0f ft) | "
-                                      "alt=%.0f gs=%.0f reqVS=%+.0f tgt=%+.2f bias=%+.2f%s",
+                                      "alt=%.0f gs=%.0f reqVS=%+.0f tgt=%+.2f "
+                                      "bias=%+.2f g=%+.2f a=%+.2f%s%s i=%+.2f",
                                       pathAlt, pathDev, state.altFt, state.gsKts,
                                       reqVs, thetaTarget, vnavPitchBiasDeg_,
-                                      mcpLimited ? " (MCP limited)" : "");
+                                      gammaReqDeg, alphaUsed,
+                                      alphaValid ? "" : " (bias)",
+                                      mcpLimited ? " (MCP limited)" : "",
+                                      vnavPitchIntegralDeg_);
                         out.note = tnote;
                         return out;
                     }

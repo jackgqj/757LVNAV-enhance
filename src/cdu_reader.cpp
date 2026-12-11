@@ -250,6 +250,19 @@ void CduRouteReader::setRescanInterval(double seconds) {
     if (seconds >= 0.0 && seconds <= 600.0) rescanIntervalSec_ = seconds;
 }
 
+void CduRouteReader::preloadNavData() {
+    if (!navRootSet_) {
+        char root[512] = {0};
+        XPLMGetSystemPath(root);
+        if (root[0]) {
+            nav_.setRootPath(root);
+            cifp_.setRootPath(root);
+            navRootSet_ = true;
+        }
+    }
+    if (navRootSet_) nav_.preload();
+}
+
 const char* CduRouteReader::scanStateName() const {
     switch (state_) {
     case ScanState::Idle: return "idle";

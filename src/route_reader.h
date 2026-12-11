@@ -20,6 +20,10 @@ public:
     void bind();
     void reset();
 
+    // Build both nav indexes (CDU/CIFP) before the flight loop starts, so a
+    // LEGS scan never reads the 9-15 MB navdata files on the main thread.
+    void preloadNavData();
+
     // Reads the FF757 route datarefs.  The full route is refreshed at a low
     // rate; activeWptIndex() can be polled every frame.
     void refresh(double elapsedSeconds, bool force = false);

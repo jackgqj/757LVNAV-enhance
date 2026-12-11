@@ -1,7 +1,14 @@
 // ===================================================================
-// LNAV MODULE — AI WARNING
-// 致AI的一个警告：如果用户给你的指令是搞VNAV，请不要动LNAV。
-// If the user's instruction is about VNAV, do not modify LNAV.
+// LNAV / VNAV 范围速查（本头文件两边的声明都在）
+// -------------------------------------------------------------------
+// LNAV（横向，冻结）：flyByBankDeg 起，到 FdTurnArcBankDeg /
+//     FdTurnLeadInBankDeg / FdTurnLeadInterceptDeg 等 FD 转弯律
+//     （L29-L380 附近），以及 LnavResult（L645 起）。
+// VNAV（纵向，可改）：VnavProfileAngleForGs（L386）与 VnavResult（L719 起）。
+// 共享：class Guidance 的 reset()；computeLnav / computeVnav 是两个入口。
+// -------------------------------------------------------------------
+// 致AI的一个警告：如果用户给你的指令是搞VNAV，请不要动上面 LNAV 的声明与 inline 律。
+// If the user's instruction is about VNAV, do not modify the LNAV declarations.
 // ===================================================================
 
 #pragma once
@@ -123,6 +130,13 @@ constexpr double kFdTurnApRollGain = 0.2;   // deg/s of roll per deg of FD lead
 constexpr double kLegStartAheadNm = 0.5;
 constexpr double kFdTurnFullBankDeltaDeg = 25.0;  // turn size that earns full bank
 constexpr double kFdTurnMinBankScale = 0.15;      // floor for near-straight corners
+// Corners at or below this size cap the FD roll-in lead at the tangent
+// distance.  A 30 deg corner at 250 kt has a 0.6 NM tangent but needs ~17 s to
+// roll to 22 deg; the uncapped lead opened the turn zone 2.0 NM before the fix
+// and the aircraft was already 14 deg into the turn at the tangent (live
+// PD302 2026-12-10).  Larger corners keep the full lead: their tangent is
+// longer than the roll-in, so the bank can be established without cutting in.
+constexpr double kShallowTurnMaxDeltaDeg = 45.0;
 
 // Corner hold across an FMS sequence (see TurnHoldStillNeeded below).  The
 // wings are treated as "on the outbound course" within 2 deg, which is the
@@ -254,7 +268,8 @@ inline double FdTurnRollOutWeightByTurn(double remainingTurnDeg, double kneeDeg)
 // latch would otherwise freeze the route.
 inline bool TurnHoldStillNeeded(double outboundMagDeg, double trackMagDeg,
                                 double distToCornerNm, double releaseDeg,
-                                double maxDistNm) {
+                                double maxDistNm, bool arcComplete = false) {
+    if (arcComplete) return false;  // the corner has been flown; never hold it twice
     if (!(maxDistNm > 0.0)) return false;
     if (!std::isfinite(outboundMagDeg) || !std::isfinite(trackMagDeg) ||
         !std::isfinite(distToCornerNm)) {
@@ -285,6 +300,22 @@ inline double FdTurnArcBankDeg(double weight, double arcBankDeg,
     const double trackErr = normalize180(desiredCourseDeg - trackDeg);
     return std::clamp(weight * arcBankDeg + kTrack * trackErr,
                       -maxBankDeg, maxBankDeg);
+}
+
+// Segmented mid-arc track-error gain.  The roll-in lead necessarily turns the
+// aircraft before the tangent; on a 90 deg corner the track is already 13-19
+// deg past the tangent when the arc starts (live NJ112 2026-12-10), and the
+// full gain commanded a negative bank (left "correction") followed by another
+// right roll - the S-turn.  Use the low entry gain for the first ~22 % of the
+// arc, then blend smoothly to the configured main gain by ~44 %.  The bank
+// law itself is unchanged; only its kTrack argument is scheduled.
+inline double FdTurnBankKTrackAt(double entryK, double mainK,
+                                 double arcDeg, double totalDeg) {
+    if (!(totalDeg > 1.0) || !std::isfinite(arcDeg)) return mainK;
+    const double frac = clampd(arcDeg / totalDeg, 0.0, 1.0);
+    const double t = clampd((frac - 0.22) / 0.22, 0.0, 1.0);
+    const double s = t * t * (3.0 - 2.0 * t);
+    return entryK + (mainK - entryK) * s;
 }
 
 // Lead-window bank (before the tangent point, reference = inbound course):
@@ -386,6 +417,18 @@ inline double FdTurnInterceptLeadSec(double entryErrDeg, double turnSign,
 inline double VnavProfileAngleForGs(double gsKts, double baseDeg) {
     if (!std::isfinite(gsKts) || !std::isfinite(baseDeg)) return baseDeg;
     return clampd(baseDeg + (gsKts - 300.0) * 0.004, 2.8, 3.2);
+}
+
+// Flight path angle (deg, negative = descending) that a vertical-speed command
+// implies at this groundspeed.  asin, not the flat VS-per-degree factor: the
+// linear conversion (1.767 fpm per knot per degree) is the small-angle limit
+// and under-asks by ~2 % on a 3 deg path.  The takeover law adds the measured
+// angle of attack to this, so theta = gamma + alpha is pure kinematics.
+inline double VsCommandToGammaDeg(double vsFpm, double gsKts) {
+    if (!std::isfinite(vsFpm) || !std::isfinite(gsKts)) return 0.0;
+    const double vFps = std::max(gsKts, 60.0) * 1.68781;  // kt -> ft/s
+    const double s = clampd(vsFpm / 60.0 / vFps, -0.99, 0.99);
+    return std::asin(s) * 57.29577951308232;
 }
 
 inline double GpsCdiConvergeDeg(double correctionNm, double distanceNm,
@@ -627,6 +670,12 @@ struct AircraftState {
     // estimator.  Pure addition; LNAV does not consume it.
     double pitchDeg = 0.0;
     bool pitchDegValid = false;
+    // Measured angle of attack (deg, sim/flightmodel/position/alpha).  The VNAV
+    // takeover feed-forward is theta = gamma + alpha, so a measured alpha makes
+    // the command exact instead of relying on a frozen level-flight estimate.
+    // Pure addition; LNAV does not consume it.
+    double alphaDeg = 0.0;
+    bool alphaDegValid = false;
     // Sideslip angle (beta, positive = slip right) for rudder turn
     // coordination.  Pure addition; LNAV/VNAV guidance does not consume it.
     double betaDeg = 0.0;
@@ -642,6 +691,9 @@ struct CdiInput {
     int fromTo = 0;
 };
 
+// ==================== LNAV 区：结果与入口 ====================
+// 本文件上半部分（flyByBankDeg 到 FD 转弯律、TurnHold 等 inline 函数）全是横向的。
+// 纵向只有 VnavProfileAngleForGs 之后的 VnavResult / computeVnav。
 struct LnavResult {
     bool active = false;
     bool routeBased = false;
@@ -716,6 +768,7 @@ struct LnavResult {
     std::string note;
 };
 
+// ==================== VNAV 区：结果与入口 ====================
 struct VnavResult {
     bool active = false;
     bool pathBased = false;
@@ -744,22 +797,34 @@ struct VnavResult {
     bool takeover = false;
     double pitchTargetDeg = 0.0;   // absolute FD pitch target (deg)
     double pitchBiasDeg = 0.0;     // online level-flight pitch bias (deg)
+    // Takeover feed-forward terms, for the servo log: gammaReqDeg is the flight
+    // path angle the VS command asks for; alphaDeg is what was used for the
+    // angle of attack (measured when alphaUsed, otherwise the frozen bias);
+    // pitchIntegralDeg is the VS-error integral that removes the P-only
+    // steady-state error.
+    double gammaReqDeg = 0.0;
+    double alphaDeg = 0.0;
+    bool alphaUsed = false;
+    double pitchIntegralDeg = 0.0;
     std::string source;
     std::string note;
 };
 
 class Guidance {
 public:
+    // ---- LNAV（横向，冻结）----
     LnavResult computeLnav(const AircraftState& state,
                            const RouteSnapshot& route,
                            const CdiInput& cdi,
                            const Config& cfg);
 
+    // ---- VNAV（纵向，可以改）----
     VnavResult computeVnav(const AircraftState& state,
                            const RouteSnapshot& route,
                            const Config& cfg,
                            double dtSec = 0.0);
 
+    // ---- 共享 ----
     void reset();
 
     // Release the full-DES takeover latch.  Called by the flight loop when the
@@ -853,6 +918,11 @@ private:
     int turnHoldLeg_ = -1;
     double turnHoldOutboundMag_ = 0.0;
     double turnHoldRadiusNm_ = 0.0;
+    // True on the frame the planned fly-by arc reached its far tangent.  Used
+    // on the NEXT frame's latch decision so a completed corner can never be
+    // held a second time (live NJ105 STAR 2026-12-06: the hold outlived the
+    // 90 deg arc and the stale leg's base flew the aircraft into a circle).
+    bool arcCompleteLast_ = false;
 
     // VNAV pitch-authority state.  vnavPathHeld_ keeps the plugin on pitch
     // after a correction starts, with hysteresis, until both the VS error and
@@ -878,6 +948,21 @@ private:
     bool vnavPitchBiasInit_ = false;
     double vnavPitchBiasDeg_ = 0.0;
     double vnavTakeoverReleaseSec_ = 0.0;
+    // VS-error integral for the takeover law, in degrees of pitch.  The law is
+    // otherwise pure P, so any error in the theta/gamma/alpha model (weight,
+    // speed, a stale alpha) stays in the loop as a permanent VS offset: live
+    // 12-06, reqVS -2869 against vs -2224 for the whole descent, with the path
+    // deviation stuck at +965 ft.  Cleared on engage, level-off and release.
+    double vnavPitchIntegralDeg_ = 0.0;
+    // Measured-alpha feed-forward smoothing.  The AoA dataref drops out and
+    // returns in steps (live 12-11: 6.49 -> 2.52 -> 6.49 within seconds), and
+    // using it raw made theta = gamma + alpha jump 3-4 deg, which the elevator
+    // followed as an up/down oscillation.  A 1.5 s low-pass plus a 0.5 deg/s
+    // slew keeps the command continuous; samples below the frozen bias are
+    // held and decay toward it instead of pulling the nose down instantly.
+    double vnavAlphaFilteredDeg_ = 0.0;
+    double vnavAlphaEffectiveDeg_ = 0.0;
+    bool vnavAlphaFilterInit_ = false;
     // Before-TOD latch with hysteresis (enter at -500 ft of profile deviation,
     // leave at -200 ft).  A bare -50 ft test chattered against the descent
     // tracking error and handed pitch back to the FF757 every few seconds.

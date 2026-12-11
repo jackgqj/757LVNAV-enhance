@@ -15,7 +15,7 @@ struct Config {
     // states; writing a bank correction there can start an unwanted turn.
     bool enableLnavFdRoll = false;
 
-    // LNAV
+    // ====== LNAV 区（横向，冻结）：从这儿到下面的 VNAV 段 ======
     double lnavGain = 0.65;
     // Boeing course capture: |xtk| beyond lnavXtkBlendNm commands a constant
     // lnavMaxInterceptDeg intercept back to the course line; small offsets
@@ -42,8 +42,14 @@ struct Config {
     //       not from the moment the turn zone is entered).
     double lnavTurnMode = 1.0;
     // FD-led turn: bank per degree of track error against the arc tangent.
-    // 2.5 trims the roll-in lag in ~2 s of arc; 4.0 is no better.
+    // 2.5 trims the roll-in lag in ~2 s of arc; 4.0 is no better.  The live
+    // cfg is 1.4 since 1.2.86 (segmented entry gain 0.5, see below).
     double lnavTurnFdKTrack = 2.5;
+    // FD-led turn: entry segment of the mid-arc track-error gain.  The
+    // roll-in lead turns the aircraft before the tangent; using the full gain
+    // there commands a reverse bank (S-turn).  The gain stays at this value
+    // for the first ~22 % of the arc and blends to lnavTurnFdKTrack by ~44 %.
+    double lnavTurnFdKTrackEntry = 0.5;
     // FD-led turn: look-ahead (NM) in atan2(radialErr, L) for the arc tangent
     // target.  2 NM keeps a 0.15 NM radial error at ~4 deg instead of the
     // 8 deg step the 1 NM RF look-ahead produced at zone entry.
@@ -78,6 +84,12 @@ struct Config {
     // point so the wings arrive banked.  ~3 s is the FF757 bank lag behind
     // the FD bar.
     double lnavTurnFdRollInLagSec = 3.0;
+    // Shallow corners (<= 45 deg) cap the FD roll-in lead at this multiple of
+    // the planned tangent distance.  1.0 = lead ends at the tangent; 0 disables
+    // the cap (pre-1.2.84 behaviour).  The cap keeps a 30 deg corner from
+    // starting the turn two miles early while leaving 90 deg corners untouched
+    // (their tangent is longer than the full roll-in lead).
+    double lnavTurnShallowLeadFactor = 1.0;
     // EXPERIMENTAL: use the RF ARC closed-loop tangent law on ordinary
     // fly-by arcs.  Look-ahead distance (NM) used by atan2(radialErr, L).
     // 0 disables it and restores the legacy inbound+swept-angle law.
@@ -265,7 +277,7 @@ struct Config {
     // 30 NM of the destination, approach 0.3 NM on the final segment.
     double rnpNm = 0.0;
 
-    // VNAV
+    // ====== VNAV 区（纵向，唯一该改的地方）：从这儿到文件末尾 ======
     // 1.2 deg of FD pitch per 1000 fpm of VS error is about 85% of the
     // physical inverse model at 400 KT (1 deg ~ 707 fpm), so the old 0.8
     // gain felt slow: a 945 fpm error commanded only 0.75 deg (~450 fpm).
@@ -340,6 +352,19 @@ struct Config {
     double vnavTakeoverBiasTauSec = 20.0;
     // Takeover absolute pitch soft clamp (deg).
     double vnavTakeoverMaxPitchDeg = 12.0;
+    // Use the measured angle of attack for the takeover feed-forward
+    // (theta = gamma + alpha) instead of the frozen level-flight bias.  The
+    // bias is learned in level flight and held through the descent; at a
+    // different altitude/speed the real alpha moves by ~1 deg, which is ~800 fpm
+    // of model error.  Set 0 to fly the old bias-based law without swapping the
+    // binary (A/B on the same leg).
+    bool vnavTakeoverAlphaFf = true;
+    // Takeover VS-error integral gain, deg of pitch per fpm per second.  This is
+    // what removes the residual VS offset a P-only loop cannot: at 4e-5 a
+    // 600 fpm error trims 1 deg of pitch in ~42 s.  0 disables the integrator.
+    double vnavTakeoverKi = 4.0e-5;
+    // Takeover integral clamp (deg of pitch, symmetric).
+    double vnavTakeoverIntegralMaxDeg = 2.0;
 
     // Route cache
     // 0 disables the periodic timer; the default trigger is a visible LEGS

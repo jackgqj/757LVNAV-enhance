@@ -144,6 +144,12 @@ XPLMDataRef RouteReader::find(const std::string& suffix) const {
     return result;
 }
 
+void RouteReader::preloadNavData() {
+    if (!bound_) bind();
+    cdu_.preloadNavData();
+    cifpProc_.preloadNavData();
+}
+
 void RouteReader::bind() {
     refs_.clear();
     report_.clear();

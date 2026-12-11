@@ -58,6 +58,9 @@ public:
         nav_.setRootPath(root_);
     }
 
+    // Build the nav index at plugin start instead of on the first CIFP build.
+    void preloadNavData() { if (!root_.empty()) nav_.preload(); }
+
     bool loadAirport(const std::string& icao);
     bool buildProcedure(const std::string& icao, const std::string& ident,
                         const std::string& transition, Procedure& out,

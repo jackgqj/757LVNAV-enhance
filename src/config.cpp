@@ -113,6 +113,7 @@ void Config::clampValues() {
     rudderCoordArcMax = std::clamp(rudderCoordArcMax, 0.0, 0.5);
     lnavTurnMode = std::clamp(lnavTurnMode, 0.0, 1.0);
     lnavTurnFdKTrack = std::clamp(lnavTurnFdKTrack, 0.0, 4.0);
+    lnavTurnFdKTrackEntry = std::clamp(lnavTurnFdKTrackEntry, 0.0, 4.0);
     lnavTurnFdRadialLookaheadNm =
         std::clamp(lnavTurnFdRadialLookaheadNm, 0.5, 10.0);
     lnavTurnFdRollInLeadSec = std::clamp(lnavTurnFdRollInLeadSec, 0.0, 30.0);
@@ -120,6 +121,8 @@ void Config::clampValues() {
     lnavTurnFdRollOutErrDeg = std::clamp(lnavTurnFdRollOutErrDeg, 1.0, 30.0);
     lnavTurnFdRollInSec = std::clamp(lnavTurnFdRollInSec, 0.0, 10.0);
     lnavTurnFdRollInLagSec = std::clamp(lnavTurnFdRollInLagSec, 0.0, 10.0);
+    lnavTurnShallowLeadFactor =
+        std::clamp(lnavTurnShallowLeadFactor, 0.0, 2.0);
     rnpNm = std::clamp(rnpNm, 0.0, 10.0);
 
     vnavVsGain = std::clamp(vnavVsGain, 0.0, 2.0);
@@ -137,6 +140,8 @@ void Config::clampValues() {
     vnavTakeoverKdSec = std::clamp(vnavTakeoverKdSec, 0.0, 3.0);
     vnavTakeoverBiasTauSec = std::clamp(vnavTakeoverBiasTauSec, 2.0, 120.0);
     vnavTakeoverMaxPitchDeg = std::clamp(vnavTakeoverMaxPitchDeg, 3.0, 20.0);
+    vnavTakeoverKi = std::clamp(vnavTakeoverKi, 0.0, 2.0e-4);
+    vnavTakeoverIntegralMaxDeg = std::clamp(vnavTakeoverIntegralMaxDeg, 0.0, 6.0);
     cduRescanIntervalSec = std::clamp(cduRescanIntervalSec, 0.0, 600.0);
 
     lnavRollMode = std::clamp(lnavRollMode, -1, 12);
@@ -178,12 +183,14 @@ bool Config::load(const std::string& path) {
         else if (key == "lnav_turn_lead_factor") { if (parseDouble(value, d)) lnavTurnLeadFactor = d; }
         else if (key == "lnav_turn_mode") { if (parseDouble(value, d)) lnavTurnMode = d; }
         else if (key == "lnav_turn_fd_k_track") { if (parseDouble(value, d)) lnavTurnFdKTrack = d; }
+        else if (key == "lnav_turn_fd_k_track_entry") { if (parseDouble(value, d)) lnavTurnFdKTrackEntry = d; }
         else if (key == "lnav_turn_fd_radial_lookahead_nm") { if (parseDouble(value, d)) lnavTurnFdRadialLookaheadNm = d; }
         else if (key == "lnav_turn_fd_roll_in_lead_sec") { if (parseDouble(value, d)) lnavTurnFdRollInLeadSec = d; }
         else if (key == "lnav_turn_fd_max_lead_deg") { if (parseDouble(value, d)) lnavTurnFdMaxLeadDeg = d; }
         else if (key == "lnav_turn_fd_roll_out_err_deg") { if (parseDouble(value, d)) lnavTurnFdRollOutErrDeg = d; }
         else if (key == "lnav_turn_fd_roll_in_sec") { if (parseDouble(value, d)) lnavTurnFdRollInSec = d; }
         else if (key == "lnav_turn_fd_roll_in_lag_sec") { if (parseDouble(value, d)) lnavTurnFdRollInLagSec = d; }
+        else if (key == "lnav_turn_shallow_lead_factor") { if (parseDouble(value, d)) lnavTurnShallowLeadFactor = d; }
         else if (key == "lnav_flyby_rf_lookahead_nm") { if (parseDouble(value, d)) lnavFlybyRfLookaheadNm = d; }
         else if (key == "lnav_max_bank_deg") { if (parseDouble(value, d)) lnavMaxBankDeg = d; }
         else if (key == "lnav_turn_bank_deg") { if (parseDouble(value, d)) lnavTurnBankDeg = d; }
@@ -260,6 +267,9 @@ bool Config::load(const std::string& path) {
         else if (key == "vnav_takeover_kd_sec") { if (parseDouble(value, d)) vnavTakeoverKdSec = d; }
         else if (key == "vnav_takeover_bias_tau_sec") { if (parseDouble(value, d)) vnavTakeoverBiasTauSec = d; }
         else if (key == "vnav_takeover_max_pitch_deg") { if (parseDouble(value, d)) vnavTakeoverMaxPitchDeg = d; }
+        else if (key == "vnav_takeover_alpha_ff") { if (parseBool(value, b)) vnavTakeoverAlphaFf = b; }
+        else if (key == "vnav_takeover_ki") { if (parseDouble(value, d)) vnavTakeoverKi = d; }
+        else if (key == "vnav_takeover_i_max_deg") { if (parseDouble(value, d)) vnavTakeoverIntegralMaxDeg = d; }
         else if (key == "cdu_rescan_interval_s") { if (parseDouble(value, d)) cduRescanIntervalSec = d; }
         else if (key == "cdu_periodic_rescan") { if (parseBool(value, b)) cduPeriodicRescan = b; }
         else if (key == "cdu_scan_on_exec_only") { if (parseBool(value, b)) cduScanOnExecOnly = b; }
@@ -316,12 +326,14 @@ bool Config::save(const std::string& path) const {
     out << "lnav_turn_lead_factor=" << lnavTurnLeadFactor << "\n";
     out << "lnav_turn_mode=" << lnavTurnMode << "\n";
     out << "lnav_turn_fd_k_track=" << lnavTurnFdKTrack << "\n";
+    out << "lnav_turn_fd_k_track_entry=" << lnavTurnFdKTrackEntry << "\n";
     out << "lnav_turn_fd_radial_lookahead_nm=" << lnavTurnFdRadialLookaheadNm << "\n";
     out << "lnav_turn_fd_roll_in_lead_sec=" << lnavTurnFdRollInLeadSec << "\n";
     out << "lnav_turn_fd_max_lead_deg=" << lnavTurnFdMaxLeadDeg << "\n";
     out << "lnav_turn_fd_roll_out_err_deg=" << lnavTurnFdRollOutErrDeg << "\n";
     out << "lnav_turn_fd_roll_in_sec=" << lnavTurnFdRollInSec << "\n";
     out << "lnav_turn_fd_roll_in_lag_sec=" << lnavTurnFdRollInLagSec << "\n";
+    out << "lnav_turn_shallow_lead_factor=" << lnavTurnShallowLeadFactor << "\n";
     out << "lnav_flyby_rf_lookahead_nm=" << lnavFlybyRfLookaheadNm << "\n";
     out << "lnav_max_bank_deg=" << lnavMaxBankDeg << "\n";
     out << "lnav_turn_bank_deg=" << lnavTurnBankDeg << "\n";
@@ -398,7 +410,10 @@ bool Config::save(const std::string& path) const {
     out << "vnav_takeover_kp=" << vnavTakeoverKp << "\n";
     out << "vnav_takeover_kd_sec=" << vnavTakeoverKdSec << "\n";
     out << "vnav_takeover_bias_tau_sec=" << vnavTakeoverBiasTauSec << "\n";
-    out << "vnav_takeover_max_pitch_deg=" << vnavTakeoverMaxPitchDeg << "\n\n";
+    out << "vnav_takeover_max_pitch_deg=" << vnavTakeoverMaxPitchDeg << "\n";
+    out << "vnav_takeover_alpha_ff=" << (vnavTakeoverAlphaFf ? 1 : 0) << "\n";
+    out << "vnav_takeover_ki=" << vnavTakeoverKi << "\n";
+    out << "vnav_takeover_i_max_deg=" << vnavTakeoverIntegralMaxDeg << "\n\n";
 
     out << "cdu_rescan_interval_s=" << cduRescanIntervalSec << "\n";
     out << "cdu_periodic_rescan=" << (cduPeriodicRescan ? 1 : 0) << "\n";

@@ -35,6 +35,9 @@ public:
     // request.  Route edits while the page shows MOD never trigger a scan.
     void setScanOnExecOnly(bool enabled) { scanOnExecOnly_ = enabled; }
 
+    // Build the nav index at plugin start instead of on the first LEGS scan.
+    void preloadNavData();
+
     // Fills rfArc geometry on legs that match a CIFP RF row.  Used internally
     // by buildSnapshot(); also exposed so RouteReader can annotate its
     // rteData-based snapshot with the same nav/cifp databases.
