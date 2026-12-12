@@ -114,6 +114,8 @@ void Config::clampValues() {
     lnavTurnMode = std::clamp(lnavTurnMode, 0.0, 1.0);
     lnavTurnFdKTrack = std::clamp(lnavTurnFdKTrack, 0.0, 4.0);
     lnavTurnFdKTrackEntry = std::clamp(lnavTurnFdKTrackEntry, 0.0, 4.0);
+    lnavTurnFdTightRadiusNm = std::clamp(lnavTurnFdTightRadiusNm, 0.0, 5.0);
+    lnavTurnFdTightLeadBankDeg = std::clamp(lnavTurnFdTightLeadBankDeg, 0.0, 25.0);
     lnavTurnFdRadialLookaheadNm =
         std::clamp(lnavTurnFdRadialLookaheadNm, 0.5, 10.0);
     lnavTurnFdRollInLeadSec = std::clamp(lnavTurnFdRollInLeadSec, 0.0, 30.0);
@@ -184,6 +186,8 @@ bool Config::load(const std::string& path) {
         else if (key == "lnav_turn_mode") { if (parseDouble(value, d)) lnavTurnMode = d; }
         else if (key == "lnav_turn_fd_k_track") { if (parseDouble(value, d)) lnavTurnFdKTrack = d; }
         else if (key == "lnav_turn_fd_k_track_entry") { if (parseDouble(value, d)) lnavTurnFdKTrackEntry = d; }
+        else if (key == "lnav_turn_fd_tight_radius_nm") { if (parseDouble(value, d)) lnavTurnFdTightRadiusNm = d; }
+        else if (key == "lnav_turn_fd_tight_lead_bank_deg") { if (parseDouble(value, d)) lnavTurnFdTightLeadBankDeg = d; }
         else if (key == "lnav_turn_fd_radial_lookahead_nm") { if (parseDouble(value, d)) lnavTurnFdRadialLookaheadNm = d; }
         else if (key == "lnav_turn_fd_roll_in_lead_sec") { if (parseDouble(value, d)) lnavTurnFdRollInLeadSec = d; }
         else if (key == "lnav_turn_fd_max_lead_deg") { if (parseDouble(value, d)) lnavTurnFdMaxLeadDeg = d; }
@@ -327,6 +331,8 @@ bool Config::save(const std::string& path) const {
     out << "lnav_turn_mode=" << lnavTurnMode << "\n";
     out << "lnav_turn_fd_k_track=" << lnavTurnFdKTrack << "\n";
     out << "lnav_turn_fd_k_track_entry=" << lnavTurnFdKTrackEntry << "\n";
+    out << "lnav_turn_fd_tight_radius_nm=" << lnavTurnFdTightRadiusNm << "\n";
+    out << "lnav_turn_fd_tight_lead_bank_deg=" << lnavTurnFdTightLeadBankDeg << "\n";
     out << "lnav_turn_fd_radial_lookahead_nm=" << lnavTurnFdRadialLookaheadNm << "\n";
     out << "lnav_turn_fd_roll_in_lead_sec=" << lnavTurnFdRollInLeadSec << "\n";
     out << "lnav_turn_fd_max_lead_deg=" << lnavTurnFdMaxLeadDeg << "\n";

@@ -50,6 +50,13 @@ struct Config {
     // there commands a reverse bank (S-turn).  The gain stays at this value
     // for the first ~22 % of the arc and blends to lnavTurnFdKTrack by ~44 %.
     double lnavTurnFdKTrackEntry = 0.5;
+    // Tight-corner lead bank cap.  A small-radius 90 deg corner cannot roll to
+    // the full 22 deg before the tangent; it enters the arc pre-turned and the
+    // mid-arc gain then flattens the bank.  When the planned radius is below
+    // this threshold and the turn is at least 75 deg, the lead window uses at
+    // most the capped bank.  0 disables the cap.
+    double lnavTurnFdTightRadiusNm = 1.8;
+    double lnavTurnFdTightLeadBankDeg = 12.0;
     // FD-led turn: look-ahead (NM) in atan2(radialErr, L) for the arc tangent
     // target.  2 NM keeps a 0.15 NM radial error at ~4 deg instead of the
     // 8 deg step the 1 NM RF look-ahead produced at zone entry.

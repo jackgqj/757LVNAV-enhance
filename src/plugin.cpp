@@ -1593,8 +1593,12 @@ double ComputeBankTarget(double dt) {
             // excluded: the old ungated k_track term unloaded the command at
             // the tangent point (live 12-05 NINAS: bankCmd -9.6, wings -9.7
             // instead of -22).
+            const double leadBank = FdTurnTightLeadBankDeg(
+                g_lnav.turnBankDeg, g_lnav.turnRadiusNm,
+                g_lnav.turnArcTotalDeg, g_config.lnavTurnFdTightRadiusNm,
+                g_config.lnavTurnFdTightLeadBankDeg);
             bank = FdTurnLeadBankDeg(
-                g_lnav.turnFeedForwardWeight, g_lnav.turnBankDeg,
+                g_lnav.turnFeedForwardWeight, leadBank,
                 RdF(g_refs.rollAngleDeg, 0.0),
                 normalize180(g_lnav.desiredCourseMagDeg - trackMag),
                 g_config.lnavTurnFdKTrack, g_config.lnavBankMaxDeg,

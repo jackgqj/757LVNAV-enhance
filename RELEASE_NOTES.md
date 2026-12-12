@@ -1,10 +1,10 @@
 # 757 LNAV/VNAV Plus — Release Notes
 
-**Version:** `1.2.90-EXPERIMENT+destakeover+vnavtrack+synthturn+turnholdident+turnleadbank+ruddercoord+rollinlead+leadhold+arcrudder+leadintercept+rolloutremain+arcdone+alphaaoa+vsint+vnavpseudo+shallowlead+vnavrwy+ktrackseg+navcycle+navpreload+shorttitle+alphafilter`  
+**Version:** `1.2.91-EXPERIMENT+destakeover+vnavtrack+synthturn+turnholdident+turnleadbank+ruddercoord+rollinlead+leadhold+arcrudder+leadintercept+rolloutremain+arcdone+alphaaoa+vsint+vnavpseudo+shallowlead+vnavrwy+ktrackseg+navcycle+navpreload+shorttitle+alphafilter+tightleadbank`  
 **Release date:** 2026-12-11  
 **Platform:** Windows x64 (`64/win.xpl`)  
-**Package:** `757LVNAVPlus-win-1.2.90.zip`  
-**win.xpl SHA256:** `692A41000FB6E42774422ED82AA07313174E92FEAD345640D765535B03D794CF`  
+**Package:** `757LVNAVPlus-win-1.2.91.zip`  
+**win.xpl SHA256:** `A9BA445F6C8CFF9135286E174FC3E620E20615A511868504444B0E0CF9B816FF`  
 **zip SHA256:** computed after packaging (see the release announcement / HANDOFF)
 
 > **建议勾选 Pre-release。** 这仍是实验分支：LNAV 转弯、VNAV 剖面的参数都可
@@ -52,6 +52,10 @@
 - **中段 kTrack 分段**（`+ktrackseg`）：弧前 22% 用 0.5、22%–44% 平滑过渡到
   主增益，之后用主增益；修掉 NJ112 90° 弯“先右、再左卸、再右”的 S 形。
   实机 `lnav_turn_fd_k_track=1.4`，新键 `lnav_turn_fd_k_track_entry=0.5`。
+- **小半径 lead 坡度上限**（`+tightleadbank`）：计划半径 < 1.8 NM 且转弯
+  ≥ 75° 时，lead 窗口的坡度上限为 12°（`lnav_turn_fd_tight_lead_bank_deg`）。
+  NJ112 1.5 NM/90.2° 弯原来进弧前已转 24°，中段再把坡度压到 6.5°；现在
+  进弧前约 12–13°，中段回到 22°，弧更圆。高速大半径 90° 弯和 RF 不变。
 - **弧完成释放**（`+arcdone`）：`TurnHoldStillNeeded` 在弧完成后返回 false，
   不再把已飞完的弯重新闩住。
 - 其余保留：lead intercept、roll-out 剩余转角、方向舵贴弧辅助；
@@ -70,7 +74,7 @@
 
 ### 验证
 
-- 929 项单元测试 0 失败（677 / 48 / 37 / 25 / 27 / 12 / 58 / 45），
+- 935 项单元测试 0 失败（683 / 48 / 37 / 25 / 27 / 12 / 58 / 45），
   `ctest` 8/8。
 - 关键回退证明：去掉剖面终点截断、去掉 earth_fix 索引、改回生 α 前馈，
   都会精确触发对应的失败用例。
@@ -93,6 +97,8 @@
 | `lnav_turn_shallow_lead_factor` | 1.0 | 浅弯提前量封顶倍数，0 关闭 |
 | `lnav_turn_fd_k_track` | 1.4（实机） | 中段主增益；默认 2.5 |
 | `lnav_turn_fd_k_track_entry` | 0.5 | 弧前 22% 的入口增益 |
+| `lnav_turn_fd_tight_radius_nm` | 1.8 | 小半径弯判定半径；0 关闭 |
+| `lnav_turn_fd_tight_lead_bank_deg` | 12 | 小半径大转角弯的 lead 坡度上限 |
 | `vnav_takeover_alpha_ff` | 1 | 使用实测 α；0 回到 bias |
 | `vnav_takeover_ki` | 4e-5 | VS 误差积分增益 |
 | `vnav_takeover_i_max_deg` | 2.0 | 积分限幅（度） |
@@ -115,7 +121,7 @@ This release merges the post-1.2.79 fixes into one Windows x64 package:
 - Status window shows the navdata AIRAC cycle; nav indexes are preloaded at
   plugin start; the status heading is the short numeric version.
 
-929 unit checks, 0 failures; `ctest` 8/8.
+935 unit checks, 0 failures; `ctest` 8/8.
 
 Known: the VNAV authority handoff (`TAKEOVER -> ROUTE/MCP -> not detected`)
 can still step pitch; this build only fixes the alpha square wave.

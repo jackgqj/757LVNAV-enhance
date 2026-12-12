@@ -302,6 +302,25 @@ inline double FdTurnArcBankDeg(double weight, double arcBankDeg,
                       -maxBankDeg, maxBankDeg);
 }
 
+// Small-radius, large-angle corners cannot use the full lead bank: the FF757
+// needs ~17 s to roll to 22 deg, and on a 1.5 NM / 90 deg corner that is
+// almost the whole tangent.  It then enters the arc already ~24 deg into the
+// turn and the mid-arc kTrack flattens the bank to compensate (live NJ112
+// 2026-12-11, arc 0: track 267.7 vs base 244.0; bankCmd 22 -> 6.5 through the
+// arc).  Cap the LEAD bank for tight corners; the mid-arc law still uses the
+// full planned bank.  Wide/high-speed corners and shallow corners are
+// unchanged, and the RF branch never calls this.
+inline double FdTurnTightLeadBankDeg(double turnBankDeg, double radiusNm,
+                                     double totalDeg, double tightRadiusNm,
+                                     double tightBankDeg) {
+    if (!(tightRadiusNm > 0.0) || !(tightBankDeg > 0.0)) return turnBankDeg;
+    if (!(totalDeg >= 75.0) || !(radiusNm > 0.0) || radiusNm >= tightRadiusNm) {
+        return turnBankDeg;
+    }
+    const double cap = std::min(std::abs(turnBankDeg), tightBankDeg);
+    return turnBankDeg < 0.0 ? -cap : cap;
+}
+
 // Segmented mid-arc track-error gain.  The roll-in lead necessarily turns the
 // aircraft before the tangent; on a 90 deg corner the track is already 13-19
 // deg past the tangent when the arc starts (live NJ112 2026-12-10), and the

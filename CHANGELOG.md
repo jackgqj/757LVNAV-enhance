@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.2.91-EXPERIMENT+…+alphafilter+tightleadbank — 2026-12-11 (deployed)
+
+LNAV: cap the roll-in lead bank on tight, large-angle corners.  Live 1.2.90
+NJ112 (90.2 deg, planned radius 1.5 NM, 185 kt): the lead window rolled to
+22 deg before the arc, so the aircraft entered at track 267.7 against a
+244.0 base - **23.7 deg already turned**.  The mid-arc kTrack then correctly
+saw the track lead (-14 to -30 deg) and flattened the bank to 6.5 deg
+(`km` 0.5 -> 1.12 through arc 32 deg); the bank never went negative, so a
+no-reverse guard would not have fired.  The arc was early-turned and flat.
+
+- `+tightleadbank`: when the planned radius is below
+  `lnav_turn_fd_tight_radius_nm` (default 1.8) and the turn is at least 75
+  deg, the lead window uses at most `lnav_turn_fd_tight_lead_bank_deg`
+  (default 12).  The mid-arc law still uses the full planned bank, so the
+  entry turn is ~12-13 deg instead of 24 and the bank returns to 22 through
+  the arc.  Wide/high-speed 90 deg corners (radius >= 1.8) and shallow
+  corners are unchanged; the RF branch never calls this helper.
+- New keys: `lnav_turn_fd_tight_radius_nm` (0 disables),
+  `lnav_turn_fd_tight_lead_bank_deg` (0 disables).
+- guidance 677 -> **683**, **935 total**, 0 failures
+  (683/48/37/25/27/12/58/45), `ctest` 8/8.  New checks: tight 90 deg ->
+  12, left turn -> -12, wide/shallow/disabled/already-low -> unchanged.
+  Fallback proof: disabling the cap fails exactly the 2 tight checks.
+- Build: 3,669,433 B, sha
+  `A9BA445F6C8CFF9135286E174FC3E620E20615A511868504444B0E0CF9B816FF`;
+  deployed after X-Plane exited; previous 1.2.90 is
+  `win.xpl.bak-1.2.90` (`692A4100…B03D794CF`).
+- Release packages rebuilt for 1.2.91:
+  `757LVNAVPlus-win-1.2.91.zip` (1,093,960 B, 16 entries, zip sha
+  `370A6C3D…ED1FB35`) and `757LVNAVPlus-src-1.2.91.zip` (513,352 B,
+  63 entries, zip sha `B62D39D8…1655697`); the win binary was extracted
+  and matched to the build sha.
+
 ## 1.2.90-EXPERIMENT+…+shorttitle+alphafilter — 2026-12-11 (deployed)
 
 VNAV: smooth the measured-alpha feed-forward.  Live 1.2.86 log (172
@@ -29,6 +62,12 @@ alpha filter).
   1.2.86 binary is `win.xpl.bak-1.2.86` (`4E81B29D…05769B21`).  This build also
   contains the pending 1.2.87 `+navcycle`, 1.2.88 `+navpreload` and 1.2.89
   `+shorttitle`.
+- Release packages: `757LVNAVPlus-win-1.2.90.zip` (1,093,301 B, 16 entries,
+  zip sha `91B44995…ADD78DD0`, package `64/win.xpl` = `692A4100…B03D794CF`)
+  and `757LVNAVPlus-src-1.2.90.zip` (511,667 B, 63 entries, zip sha
+  `DEEACFA4…B3F2534`).  Verified: forward-slash paths, `64/win.xpl` is the
+  first entry, package binary matches `build/dist`, source package contains
+  `src/navdata_cycle.h`.
 
 ## 1.2.89-EXPERIMENT+…+navpreload+shorttitle — 2026-12-11 (dev build)
 

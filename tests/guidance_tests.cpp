@@ -3550,6 +3550,26 @@ int main() {
                    "no turn total: keep the main gain");
     }
 
+    // --- Tight-corner lead bank cap (live NJ112 2026-12-11) -----------------
+    // 90.2 deg at 1.5 NM radius: the full lead bank pre-turned the aircraft
+    // 24 deg before the arc, then the mid-arc gain flattened the bank to 6.5.
+    // Cap the lead bank at 12 for tight 90 deg corners; wide/high-speed and
+    // shallow corners stay unchanged.
+    {
+        CHECK_NEAR(FdTurnTightLeadBankDeg(22.0, 1.5, 90.0, 1.8, 12.0), 12.0,
+                   1e-9, "tight 90 deg corner caps the lead bank at 12");
+        CHECK_NEAR(FdTurnTightLeadBankDeg(-22.0, 1.5, 90.0, 1.8, 12.0), -12.0,
+                   1e-9, "the cap preserves the left-turn sign");
+        CHECK_NEAR(FdTurnTightLeadBankDeg(22.0, 3.0, 90.0, 1.8, 12.0), 22.0,
+                   1e-9, "wide/high-speed 90 deg corner keeps the full lead bank");
+        CHECK_NEAR(FdTurnTightLeadBankDeg(22.0, 1.5, 30.0, 1.8, 12.0), 22.0,
+                   1e-9, "shallow corner is not capped by this rule");
+        CHECK_NEAR(FdTurnTightLeadBankDeg(22.0, 1.5, 90.0, 1.8, 0.0), 22.0,
+                   1e-9, "tight_lead_bank=0 disables the cap");
+        CHECK_NEAR(FdTurnTightLeadBankDeg(10.0, 1.5, 90.0, 1.8, 12.0), 10.0,
+                   1e-9, "a lead bank already below the cap is untouched");
+    }
+
     // --- Shallow corner banked like a real turn (live 2026-12-03 06:4x, AND) --
     // A 3.4 deg course change was flown with the full 22 deg arc bank: the FD
     // asked for +19 deg, the wings reached +15, the track swung 59.3 -> 66.1
