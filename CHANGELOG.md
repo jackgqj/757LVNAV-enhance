@@ -27,10 +27,10 @@ no-reverse guard would not have fired.  The arc was early-turned and flat.
   `A9BA445F6C8CFF9135286E174FC3E620E20615A511868504444B0E0CF9B816FF`;
   deployed after X-Plane exited; previous 1.2.90 is
   `win.xpl.bak-1.2.90` (`692A4100…B03D794CF`).
-- Release packages rebuilt for 1.2.91:
-  `757LVNAVPlus-win-1.2.91.zip` (1,093,960 B, 16 entries, zip sha
-  `370A6C3D…ED1FB35`) and `757LVNAVPlus-src-1.2.91.zip` (513,352 B,
-  63 entries, zip sha `B62D39D8…1655697`); the win binary was extracted
+- Release packages rebuilt for 1.2.91 (final, after the CONFIG/HANDOFF
+  updates): `757LVNAVPlus-win-1.2.91.zip` (1,094,834 B, 16 entries, zip sha
+  `050AC0E4…D165D9C2`) and `757LVNAVPlus-src-1.2.91.zip` (515,294 B,
+  63 entries, zip sha `A037F9B1…34B25666`); the win binary was extracted
   and matched to the build sha.
 
 ## 1.2.90-EXPERIMENT+…+shorttitle+alphafilter — 2026-12-11 (deployed)
