@@ -26,6 +26,14 @@ public:
     // Request a rescan at the next safe opportunity (menu command).
     void requestScan() { scanRequested_ = true; }
 
+    // 1.2.111: sample LR330 RF-advance inputs after computeLnav.  The ready
+    // latch is updated every frame, even when no sequence is requested.
+    void observeRfAdvance(double lat, double lon, double cdiDistanceNm,
+                          double cdiCourseMagDeg, bool haveGuidance,
+                          bool flybyArcActive, double turnProgress,
+                          const std::string& source);
+    void resetRfAdvanceLatch();
+
     // Periodic full-page rescan interval.  Content changes visible on the
     // current LEGS page are detected every poll and trigger a rescan earlier.
     void setRescanInterval(double seconds);

@@ -266,6 +266,77 @@ int main() {
         fs::remove_all(root, ec);
     }
 
+    // --- 1.2.97: standard GNS430 directory + custom native earth_fix --------
+    // Layout shown by the user: <X-Plane 12>/Custom Data/GNS430/navdata.
+    // The old loaders read only Custom Data/STSFF/navdata and the default
+    // earth_fix, so this real layout produced "[Custom Data]" cycle fallback
+    // and "no CIFP departure match" despite both datasets being installed.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root =
+            fs::temp_directory_path() / "lvnv_nav_gns430_path_test";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        const fs::path gns = root / "Custom Data/GNS430/navdata";
+        fs::create_directories(gns, ec);
+        fs::create_directories(root / "Custom Data", ec);
+        {
+            std::ofstream f(gns / "Waypoints.txt");
+            f << "GFIX1,10.0,20.0\n";
+            f << "GNAT1,10.5,20.5\n";
+        }
+        {
+            std::ofstream f(gns / "Navaids.txt");
+            f << "GNAV1,0,0,0,0,0,11.0,21.0\n";
+        }
+        {
+            std::ofstream f(gns / "Airports.txt");
+            f << "A,ZGNS,KONGGAR,30.0,120.0\n";
+        }
+        {
+            std::ofstream f(root / "Custom Data/earth_fix.dat");
+            f << "31.0 121.0 GEFX1\n";
+            f << "51.0 61.0 GNAT1\n";
+            f << "41.0 51.0 AAAT1\n";
+        }
+
+        NavDatabase db;
+        db.setRootPath(root.string() + "/");
+        db.preload();
+        std::vector<NavFix> out;
+        CHECK(db.resolve({"GFIX1"}, 10.0, 20.0, out) &&
+                  out.size() == 1 && out[0].valid,
+              "GNS430 Waypoints.txt resolves a custom waypoint");
+        CHECK(db.resolve({"GNAV1"}, 11.0, 21.0, out) &&
+                  out.size() == 1 && out[0].valid,
+              "GNS430 Navaids.txt resolves a custom navaid");
+        CHECK(db.resolve({"ZGNS"}, 30.0, 120.0, out) &&
+                  out.size() == 1 && out[0].valid,
+              "GNS430 Airports.txt resolves a custom airport");
+        CHECK(db.resolve({"GEFX1"}, 31.0, 121.0, out) &&
+                  out.size() == 1 && out[0].valid,
+              "Custom Data/earth_fix.dat overrides the default earth_fix path");
+        CHECK(db.resolveNative({"GNAT1"}, 51.0, 61.0, out) &&
+                  out.size() == 1 && out[0].valid &&
+                  std::abs(out[0].lat - 51.0) < 1e-6 &&
+                  std::abs(out[0].lon - 61.0) < 1e-6,
+              "CIFP/RF resolveNative uses native earth_fix, not GNS430 Waypoints.txt");
+        CHECK(!db.resolveNative({"GFIX1"}, 10.0, 20.0, out),
+              "resolveNative must not resolve a GNS430-only waypoint");
+        CHECK(db.resolveNative({"AAAT1"}, 41.0, 51.0, out) &&
+                  out.size() == 1 && out[0].valid,
+              "native earth_fix index is sorted regardless of file order");
+
+        CifpDatabase cdb;
+        cdb.setRootPath(root.string() + "/");
+        std::string icao;
+        CHECK(cdb.nearestAirportIcao(30.001, 120.001, 5.0, icao) &&
+                  icao == "ZGNS",
+              "CIFP airport lookup falls back to GNS430 Airports.txt");
+
+        fs::remove_all(root, ec);
+    }
+
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

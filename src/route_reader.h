@@ -45,6 +45,14 @@ public:
 
     // Queue a CDU LEGS-page rescan (menu action).
     void requestScan() { cdu_.requestScan(); }
+    void observeRfAdvance(double lat, double lon, double cdiDistanceNm,
+                          double cdiCourseMagDeg, bool haveGuidance,
+                          bool flybyArcActive, double turnProgress,
+                          const std::string& source) {
+        cdu_.observeRfAdvance(lat, lon, cdiDistanceNm, cdiCourseMagDeg,
+                               haveGuidance, flybyArcActive, turnProgress, source);
+    }
+    void resetRfAdvanceLatch() { cdu_.resetRfAdvanceLatch(); }
     bool cduScanning() const { return cdu_.scanning(); }
     bool cduBased() const { return cdu_.hasCache() && !hasRouteDatarefs(); }
     std::string cduScanState() const { return cdu_.scanStateName(); }

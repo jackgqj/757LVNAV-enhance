@@ -101,6 +101,24 @@ struct Config {
     // fly-by arcs.  Look-ahead distance (NM) used by atan2(radialErr, L).
     // 0 disables it and restores the legacy inbound+swept-angle law.
     double lnavFlybyRfLookaheadNm = 1.0;
+    // RF arc radial steering gain: atan2(radialErr, L).  0.8 NM asks for
+    // 3.6 / 5.0 / 10.6 deg of target rotation at 0.05 / 0.07 / 0.15 NM of radial
+    // error and only reaches the +/-30 deg clamp beyond 0.46 NM, so the bounded
+    // bank/radial loops stay proportional instead of saturating the bank limit.
+    // Smaller values (0.18 NM was the previous default) demand more correction
+    // than the bank limit can deliver on a tight arc and turn the loop into an
+    // on/off chase.
+    double lnavRfRadialLookaheadNm = 0.8;
+    // Short RF entry roll-in: start the arc's bank this many seconds of arc
+    // before the tangent entry (linear weight ramp, FD lead limited).  On the
+    // FF757's slow roll a zero-lead RF entry overshot outside by 0.48 NM in
+    // the 2026-12-22 LS610->LS614 flight.  Set 0 to disable RF pre-roll.
+    double lnavRfRollLeadSec = 8.0;
+    // EXPERIMENTAL (1.2.119): while on an RF ARC take over the X-Plane
+    // autopilot's roll servo (override_autopilot + servo_roll_ratio) instead
+    // of only requesting a bank through the flight director.  Pitch/heading
+    // servos are held and restored; disabled by default for flight test safety.
+    bool lnavRfDirectRoll = false;
     double lnavMaxBankDeg = 25.0;
     // Bank assumed when turning a fly-by corner, scheduled towards
     // lnavTurnBankHighDeg as speed rises.  22 deg at every speed is the
@@ -262,12 +280,16 @@ struct Config {
     // the VNAV pitch-authority guard are untouched.  Command = kBank*bank +
     // kBeta*beta + kRoll*rollRate (right bank/slip/roll -> right rudder),
     // deadbanded, clamped to +/-max and slew-limited.  Trim is a ratio [-1,1].
+    // 2026-12-22 (+rudauth): the old 0.006/0.03/0.012 gains peaked near 0.16
+    // in a 25.6 deg turn, so the 0.25 hard cap was never reached and the
+    // rudder gave too little line-holding help.  Gains are 1.6x, leaving the
+    // 0.25 cap and 0.4/s slew as the actual authority/rate limits.
     bool enableRudderCoord = false;
     double rudderCoordMax = 0.25;
     double rudderCoordSlewPerSec = 0.4;
-    double rudderCoordKBank = 0.006;
-    double rudderCoordKBeta = 0.03;
-    double rudderCoordKRoll = 0.012;
+    double rudderCoordKBank = 0.0096;
+    double rudderCoordKBeta = 0.048;
+    double rudderCoordKRoll = 0.0192;
     // Arc-tracking assist (arcrudder): additive trim bias helping the bank
     // hold the planned fly-by circle - rudder into the turn when outside
     // (radial error > 0), out of it when inside, faded by the feed-forward

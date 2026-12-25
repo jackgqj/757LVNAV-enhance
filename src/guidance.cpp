@@ -974,12 +974,36 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
         int rfEntryIdx = -1;
         int rfLeadStartIdx = -1;
         bool rfLeadIn = false;
+        // +rfswing+rfentryidx+rfinsidefloor: lead-in line / reversal state.
+        bool rfLeadChained = false;        // previous leg is an RF arc
+        bool rfReversalFromPrev = false;   // junction still ahead: swing owns the bank
+        double rfReversalSwing = 0.0;      // 0..1 through the first half of the swing
+        double rfReversalPrevBank = 0.0;   // predecessor arc bank (signed)
+        double rfReversalNextBank = 0.0;   // this arc bank (signed)
+        double rfReversalLeadDeg = 0.0;    // half-swing window, arc degrees
         if (leg && leg->rfArc && cfg.lnavRfEnabled && !rfNow && leg->rfTurn != 0 &&
             leg->rfEntryValid && !rfArcFlown(leg)) {
             // The CDU LEGS cache starts at the active waypoint, so an RF leg
             // may be active with its entry fix absent from the route: the entry
             // coordinates come from the CIFP row in that case.
-            const int idx = leg->rfEntryWpt;
+            //
+            // +rfswing+rfentryidx+rfinsidefloor: rfEntryWpt is annotated once and goes stale when the
+            // route front is trimmed (live dump 2026-12-25: leg[1] first=0
+            // last=1 but entry=LS803(1), i.e. the index of the EXIT fix).  The
+            // lead-in then built its line from the arc's own chord -- 13.5 deg
+            // off the inbound course on a 26 deg arc, 48 deg on a 96 deg arc --
+            // and the aircraft turned into the arc before the entry fix.
+            // Re-resolve the entry by ident, nearest at or before the exit fix.
+            int idx = -1;
+            if (!leg->rfEntryId.empty()) {
+                for (int ci = leg->lastWpt; ci >= 0; --ci) {
+                    const RouteWaypoint* w = route.waypoint(ci);
+                    if (w && w->posValid && w->id == leg->rfEntryId) {
+                        idx = ci;
+                        break;
+                    }
+                }
+            }
             const double dir = static_cast<double>(leg->rfTurn);
             const double swept = normalize180(
                 dir * (bearingTrue(leg->rfCenterLat, leg->rfCenterLon,
@@ -1012,6 +1036,68 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                 rfEntryIdx = idx;
                 const RouteWaypoint* prevW = route.waypoint(idx - 1);
                 if (idx >= 0 && prevW && prevW->posValid) rfLeadStartIdx = idx - 1;
+
+                // +rfswing+rfentryidx+rfinsidefloor: a chained junction.  When the previous leg is an RF
+                // arc the aircraft is still on ITS circle, so the inbound line
+                // is this arc's entry tangent (= the previous arc's exit
+                // tangent), never the fix-to-fix chord of the previous arc.
+                const RouteLeg* prevLeg = route.leg(guideLeg - 1);
+                if (prevLeg && prevLeg->rfArc && prevLeg->rfTurn != 0) {
+                    rfLeadChained = true;
+                }
+                // +rfswing+rfentryidx+rfinsidefloor: the FMS can sequence into this leg before the
+                // junction (live: 0.3 NM early).  Keep the reversal swing
+                // running through those frames instead of this arc's own entry
+                // pre-roll, which would finish the whole swing before the
+                // junction and cut the corner.
+                if (cfg.lnavRfRollLeadSec > 0.0 && prevLeg && prevLeg->rfArc &&
+                    prevLeg->rfTurn == -leg->rfTurn &&
+                    prevLeg->rfRadiusNm >= 0.3 &&
+                    prevLeg->rfTotalSweptDeg >= 5.0 && leg->rfRadiusNm >= 0.3 &&
+                    leg->rfTotalSweptDeg >= 5.0) {
+                    const double prevDir = static_cast<double>(prevLeg->rfTurn);
+                    const double prevExitTangent = normalize360(
+                        prevLeg->rfRadialEndDeg + prevDir * 90.0);
+                    const double entryTangent =
+                        normalize360(leg->rfRadialStartDeg + dir * 90.0);
+                    const double prevSwept = normalize180(
+                        prevDir * (bearingTrue(prevLeg->rfCenterLat,
+                                               prevLeg->rfCenterLon, state.lat,
+                                               state.lon) -
+                                   prevLeg->rfRadialStartDeg));
+                    const double prevRemaining =
+                        prevLeg->rfTotalSweptDeg -
+                        clampd(prevSwept, 0.0, prevLeg->rfTotalSweptDeg);
+                    if (std::abs(normalize180(entryTangent - prevExitTangent)) <=
+                            5.0 &&
+                        prevSwept > -1.0) {
+                        const double vRev = state.gsKts * kMpsPerKt;
+                        const double prevReq = rad2deg(std::atan2(
+                            vRev * vRev,
+                            9.80665 * prevLeg->rfRadiusNm * kMetersPerNm));
+                        const double nextReq = rad2deg(std::atan2(
+                            vRev * vRev,
+                            9.80665 * leg->rfRadiusNm * kMetersPerNm));
+                        const double omegaPrev = ArcTurnRateDegPerSec(
+                            state.gsKts, prevLeg->rfRadiusNm);
+                        const double rollRateRev =
+                            FdTurnEffectiveRollRateDegPerSec(
+                                cfg.lnavBankRateDegPerSec,
+                                cfg.lnavTurnFdMaxLeadDeg);
+                        const double lead = std::min(
+                            0.5 * omegaPrev * (prevReq + nextReq) /
+                                std::max(rollRateRev, 0.5),
+                            prevLeg->rfTotalSweptDeg * 0.30);
+                        if (lead > 0.25) {
+                            rfReversalFromPrev = true;
+                            rfReversalLeadDeg = lead;
+                            rfReversalSwing = clampd(
+                                (lead - prevRemaining) / lead, 0.0, 1.0);
+                            rfReversalPrevBank = prevDir * prevReq;
+                            rfReversalNextBank = dir * nextReq;
+                        }
+                    }
+                }
             }
         }
 
@@ -1081,6 +1167,70 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                         std::min(omega * reqBank / std::max(rollRate, 0.5),
                                  total * 0.45);
                 }
+                // 1.2.127: RF -> opposite-direction RF reversal pre-roll.
+                // The roll-out above only unloads this arc's bank to level at
+                // the junction; the next arc then has to roll in from level on
+                // its own, and the FF757 needs ~10 s for that swing.  Live
+                // 1.2.126 leg 3 -> leg 4: the aircraft reached the junction
+                // still at +8.0 deg on a -13.4 deg arc, the direct-roll servo
+                // sat at -1.000 for ten frames and rerr grew +0.13 -> +0.16 NM.
+                // Publish the successor arc's bank as a pre-roll so the wings
+                // are already swinging through level before the tangent point.
+                // Only for a genuinely chained arc: the successor's entry
+                // tangent must be this arc's exit tangent (the two circles
+                // have different centres, so their radials are not
+                // comparable - the tangent is).
+                const double exitTangentTrue =
+                    normalize360(leg->rfRadialEndDeg + dir * 90.0);
+                const double nextEntryTangentTrue =
+                    after ? normalize360(after->rfRadialStartDeg +
+                                         static_cast<double>(after->rfTurn) * 90.0)
+                          : 0.0;
+                const bool nextReverses =
+                    cfg.lnavRfEnabled && cfg.lnavRfRollLeadSec > 0.0 &&
+                    after && after->rfArc && after->rfTurn != 0 &&
+                    after->rfTurn == -leg->rfTurn &&
+                    after->rfRadiusNm >= 0.3 && after->rfTotalSweptDeg >= 5.0 &&
+                    std::abs(normalize180(nextEntryTangentTrue -
+                                          exitTangentTrue)) <= 5.0;
+                double reversalLead = 0.0;
+                double reversalBankDeg = 0.0;
+                if (nextReverses) {
+                    const double vNext = state.gsKts * kMpsPerKt;
+                    const double nextReq = rad2deg(std::atan2(
+                        vNext * vNext,
+                        9.80665 * after->rfRadiusNm * kMetersPerNm));
+                    reversalBankDeg =
+                        static_cast<double>(after->rfTurn) * nextReq;
+                    const double omegaRev = ArcTurnRateDegPerSec(
+                        state.gsKts, leg->rfRadiusNm);
+                    const double rollRateRev =
+                        FdTurnEffectiveRollRateDegPerSec(
+                            cfg.lnavBankRateDegPerSec,
+                            cfg.lnavTurnFdMaxLeadDeg);
+                    // +rfswing+rfentryidx+rfinsidefloor: only the FIRST HALF of the swing belongs before
+                    // the junction.  The 1.2.127 window covered the whole swing
+                    // and ramped to the successor's full bank on the exit
+                    // tangent: on the 2026-12-25 flight the aircraft was at
+                    // +17 deg 0.3 NM before the junction of a LEFT arc, reached
+                    // the junction 31 deg ahead of the common tangent and
+                    // entered the successor 0.30 NM inside (rerr ran to
+                    // -0.81 NM on a 2.7 NM arc).  The plugin blends the arc's
+                    // own bank into the swing, so at the junction the command
+                    // sits at the swing midpoint and the successor's law
+                    // finishes it.
+                    reversalLead = std::min(
+                        0.5 * omegaRev * (reqBank + nextReq) /
+                            std::max(rollRateRev, 0.5),
+                        total * 0.30);
+                    // The swing owns the unload: no roll-out to level here.
+                    rolloutLead = 0.0;
+                }
+                // Inside the roll-out window the target freezes on the exit
+                // tangent, which is also the successor arc's entry tangent.  A
+                // reversal no longer freezes it: the circle is still tracked
+                // and the radial capture must stay live until the junction.
+                const double freezeLead = rolloutLead;
                 // 1 outside the window, 0 on the exit tangent: the bank
                 // feed-forward is unloaded at the rate the wings can follow.
                 const double bankHold =
@@ -1103,7 +1253,7 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                 out.arcTangentValid = true;
 
                 double desiredTrue = 0.0;
-                if (remaining <= rolloutLead) {
+                if (remaining <= freezeLead) {
                     // Roll-out: freeze on the outbound tangent so the AP
                     // levels the wings on the next course instead of
                     // overshooting through it.
@@ -1111,12 +1261,20 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                         normalize360(leg->rfRadialEndDeg + dir * 90.0);
                     turnProgress = 1.0;
                 } else {
+                    // RNP-sized RF errors must produce a useful bank request.
+                    // The old fixed 1.0 NM look-ahead gives only 2.9 deg of
+                    // target rotation at 0.05 NM error, so the bank loop lets
+                    // the error run to 0.1-0.5 NM before it reacts.  The RF
+                    // look-ahead is configurable (default 0.18 NM).
+                    const double rfLookaheadNm =
+                        std::max(0.05, cfg.lnavRfRadialLookaheadNm);
                     const double corr = clampd(
-                        rad2deg(std::atan2(radialErr, 1.0)), -30.0, 30.0);
+                        rad2deg(std::atan2(radialErr, rfLookaheadNm)),
+                        -30.0, 30.0);
                     desiredTrue = normalize360(tangentTrue + dir * corr);
                     turnProgress = clampd(
                         rfProgressDeg_ /
-                            std::max(1e-6, total - rolloutLead),
+                            std::max(1e-6, total - freezeLead),
                         0.0, 1.0);
                 }
 
@@ -1184,6 +1342,24 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     reqBank,
                     reqBank > cfg.lnavMaxBankDeg ? " (exceeds bank limit)" : "");
                 out.note = note;
+                // 1.2.127: hand the successor arc's bank to the plugin's
+                // pre-roll law.  It runs ahead of the RF bank law, so inside
+                // this window the radial trim of the current circle is
+                // intentionally dropped: the aircraft is leaving that circle
+                // anyway and the reversal has to start now.  Weight ramps 0 at
+                // the window edge to 1 on the exit tangent.
+                if (reversalLead > 0.25 && remaining < reversalLead) {
+                    const double swing = clampd(
+                        (reversalLead - remaining) / reversalLead, 0.0, 1.0);
+                    out.rfPreRollValid = true;
+                    out.rfPreRollBankDeg = reversalBankDeg;
+                    out.rfPreRollLeadDeg = reversalLead;
+                    out.rfPreRollWeight = swing;
+                    // 0 at the window edge, 0.5 on the exit tangent: the arc's
+                    // own law keeps half the command at the junction.
+                    out.rfPreRollBlend = 0.5 * swing;
+                    out.note += " (reversal swing)";
+                }
             }
         } else if (leg->complex && !rfLeadIn) {
             // Arcs / holds / procedure turns need the full leg geometry.  An
@@ -1250,9 +1426,9 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     (start && start->posValid)
                         ? distanceNm(start->lat, start->lon, end->lat, end->lon)
                         : 0.0;
-                if (start && startIdx != endIdx && start->posValid &&
-                    !placeholderIdent(start->id) && !start->synthetic &&
-                    legLenNm >= kMinLegNm) {
+                if (!rfLeadChained && start && startIdx != endIdx &&
+                    start->posValid && !placeholderIdent(start->id) &&
+                    !start->synthetic && legLenNm >= kMinLegNm) {
                     startLat = start->lat;
                     startLon = start->lon;
                 } else if (rfLeadIn) {
@@ -1470,7 +1646,22 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                     bool haveNext = false;
                     const RouteWaypoint* nextEnd = nullptr;
 
-                    if (next && !next->complex && !placeholderIdent(end->id)) {
+                    // An RF leg is a circular path tangent to the inbound
+                    // course at its entry fix.  Its exit fix lies on a chord,
+                    // not on an outbound straight leg, so treating it as an
+                    // ordinary fly-by corner starts the turn half an arc early
+                    // and rolls the aircraft inside the circle before RF
+                    // guidance even engages.  Live with the 1.2.92 port
+                    // (2026-12-17): next=RF R12/75deg opened a 37.7deg
+                    // synthetic corner 3.3 NM before LS983, then RF captured
+                    // 0.44 NM inside with track 21.7deg past the arc tangent
+                    // (45.5deg from the rotated target) and the direct-bank
+                    // loop oscillated across the whole arc.
+                    // Keep the straight leg as a straight leg; guidance takes
+                    // over on the circle at the entry radial.  This is the
+                    // FF757 counterpart of LR330's rf_entry_test rule.
+                    if (next && !next->complex && !next->rfArc &&
+                        !placeholderIdent(end->id)) {
                         nextEnd = route.waypoint(next->lastWpt);
                         if (nextEnd && nextEnd->posValid && next->lastWpt != endIdx &&
                             !placeholderIdent(nextEnd->id)) {
@@ -2028,6 +2219,52 @@ LnavResult Guidance::computeLnav(const AircraftState& state,
                         out.note = "RF arc lead-in to ";
                         out.note += leg->rfEntryId.empty() ? "entry fix"
                                                            : leg->rfEntryId;
+                        // Short pre-roll for the FF757's slow roll: start
+                        // banking this many seconds of arc before the RF
+                        // tangent entry.  The plugin applies the same
+                        // FD-lead-limited law as the fly-by lead window.
+                        if (rfReversalFromPrev) {
+                            // +rfswing+rfentryidx+rfinsidefloor: the FMS sequenced into this leg before
+                            // the junction.  Keep the reversal swing running
+                            // (blend 1 = the published bank IS the command)
+                            // and suppress this arc's own entry pre-roll: it
+                            // would ramp to the full bank AT the junction and
+                            // finish the whole swing early again.
+                            const double s = 0.5 * rfReversalSwing;
+                            out.rfPreRollValid = true;
+                            out.rfPreRollBankDeg =
+                                (1.0 - s) * rfReversalPrevBank +
+                                s * rfReversalNextBank;
+                            out.rfPreRollWeight = 1.0;
+                            out.rfPreRollBlend = 1.0;
+                            out.rfPreRollLeadDeg = rfReversalLeadDeg;
+                            out.note += " (reversal swing)";
+                        } else if (cfg.lnavRfRollLeadSec > 0.0) {
+                            const double dir =
+                                static_cast<double>(leg->rfTurn);
+                            const double v = state.gsKts * kMpsPerKt;
+                            const double reqBank = rad2deg(std::atan2(
+                                v * v,
+                                9.80665 * leg->rfRadiusNm * kMetersPerNm));
+                            const double omega = ArcTurnRateDegPerSec(
+                                state.gsKts, leg->rfRadiusNm);
+                            const double leadDeg = clampd(
+                                omega * cfg.lnavRfRollLeadSec, 0.0,
+                                leg->rfTotalSweptDeg * 0.5);
+                            const double radialNow = bearingTrue(
+                                leg->rfCenterLat, leg->rfCenterLon,
+                                state.lat, state.lon);
+                            const double swept = normalize180(
+                                dir * (radialNow - leg->rfRadialStartDeg));
+                            if (leadDeg > 0.25 && swept >= -leadDeg) {
+                                out.rfPreRollValid = true;
+                                out.rfPreRollBankDeg = dir * reqBank;
+                                out.rfPreRollWeight = clampd(
+                                    (swept + leadDeg) / leadDeg, 0.0, 1.0);
+                                out.rfPreRollLeadDeg = leadDeg;
+                                out.note += " (pre-roll)";
+                            }
+                        }
                     }
                     if (courseFromCdi) out.note += " (course from FMS)";
                     if (latched && !rfLeadIn) out.note += " (leg latch)";

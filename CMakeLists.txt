@@ -217,6 +217,116 @@ if(BUILD_TESTING)
         target_compile_options(757lvnv_rudder_tests PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME 757lvnv_rudder COMMAND 757lvnv_rudder_tests)
+
+    # RF entry: a straight leg ending at an RF arc must not treat the arc's
+    # exit-fix chord as a fly-by corner (ported regression from LR330 RF).
+    add_executable(757lvnv_rf_entry_tests
+        tests/rf_entry_test.cpp
+        src/guidance.cpp
+        src/config.cpp
+    )
+    target_include_directories(757lvnv_rf_entry_tests PRIVATE src)
+    if(MSVC)
+        target_compile_options(757lvnv_rf_entry_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_rf_entry_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_rf_entry COMMAND 757lvnv_rf_entry_tests)
+
+    # Dedicated FF757 RF bank law + physical arc identity / exit bridge
+    # (ported reference from LR330 RF, with FF757 slow-roll damping). Header-only.
+    add_executable(757lvnv_rf_bank_tests
+        tests/rf_bank_tests.cpp
+    )
+    target_include_directories(757lvnv_rf_bank_tests PRIVATE src)
+    if(MSVC)
+        target_compile_options(757lvnv_rf_bank_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_rf_bank_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_rf_bank COMMAND 757lvnv_rf_bank_tests)
+
+    # Staged LR330 full-LNAV migration (1.2.102): pure decision kernels are
+    # copied verbatim into src/lr330 and kept host-tested before wiring them
+    # into the FF757 CDU/RouteTrack adapter.  They are not yet called by the
+    # plugin; these targets protect the reference logic while it is ported.
+    add_executable(757lvnv_lr330_rf_advance_tests
+        tests/lr330_rf_advance_test.cpp
+    )
+    target_include_directories(757lvnv_lr330_rf_advance_tests PRIVATE src/lr330)
+    if(MSVC)
+        target_compile_options(757lvnv_lr330_rf_advance_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_lr330_rf_advance_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_lr330_rf_advance COMMAND 757lvnv_lr330_rf_advance_tests)
+
+    add_executable(757lvnv_lr330_route_book_merge_tests
+        tests/lr330_route_book_merge_test.cpp
+    )
+    target_include_directories(757lvnv_lr330_route_book_merge_tests PRIVATE src/lr330)
+    if(MSVC)
+        target_compile_options(757lvnv_lr330_route_book_merge_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_lr330_route_book_merge_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_lr330_route_book_merge COMMAND 757lvnv_lr330_route_book_merge_tests)
+
+    add_executable(757lvnv_lr330_route_reanchor_tests
+        tests/lr330_route_reanchor_test.cpp
+    )
+    target_include_directories(757lvnv_lr330_route_reanchor_tests PRIVATE src/lr330)
+    if(MSVC)
+        target_compile_options(757lvnv_lr330_route_reanchor_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_lr330_route_reanchor_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_lr330_route_reanchor COMMAND 757lvnv_lr330_route_reanchor_tests)
+
+    add_executable(757lvnv_lr330_flyby_bank_tests
+        tests/lr330_flyby_bank_test.cpp
+    )
+    target_include_directories(757lvnv_lr330_flyby_bank_tests PRIVATE src/lr330 src)
+    if(MSVC)
+        target_compile_options(757lvnv_lr330_flyby_bank_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_lr330_flyby_bank_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_lr330_flyby_bank COMMAND 757lvnv_lr330_flyby_bank_tests)
+
+    add_executable(757lvnv_lr330_cifp_rf_tests
+        tests/lr330_cifp_rf_test.cpp
+        src/lr330/cifp_rf.cpp
+    )
+    target_include_directories(757lvnv_lr330_cifp_rf_tests PRIVATE src/lr330 src)
+    if(MSVC)
+        target_compile_options(757lvnv_lr330_cifp_rf_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_lr330_cifp_rf_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_lr330_cifp_rf COMMAND 757lvnv_lr330_cifp_rf_tests)
+
+    add_executable(757lvnv_lr330_shadow_route_tests
+        tests/lr330_shadow_route_test.cpp
+    )
+    target_include_directories(757lvnv_lr330_shadow_route_tests PRIVATE src/lr330 src)
+    if(MSVC)
+        target_compile_options(757lvnv_lr330_shadow_route_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_lr330_shadow_route_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_lr330_shadow_route COMMAND 757lvnv_lr330_shadow_route_tests)
+
+    add_executable(757lvnv_lr330_cdu_book_adapter_tests
+        tests/lr330_cdu_book_adapter_test.cpp
+    )
+    target_include_directories(757lvnv_lr330_cdu_book_adapter_tests PRIVATE src/lr330 src)
+    if(MSVC)
+        target_compile_options(757lvnv_lr330_cdu_book_adapter_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(757lvnv_lr330_cdu_book_adapter_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME 757lvnv_lr330_cdu_book_adapter COMMAND 757lvnv_lr330_cdu_book_adapter_tests)
 endif()
 
 install(TARGETS 757LVNAVPlus

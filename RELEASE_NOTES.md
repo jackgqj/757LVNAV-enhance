@@ -1,130 +1,109 @@
 # 757 LNAV/VNAV Plus — Release Notes
 
-**Version:** `1.2.91-EXPERIMENT+destakeover+vnavtrack+synthturn+turnholdident+turnleadbank+ruddercoord+rollinlead+leadhold+arcrudder+leadintercept+rolloutremain+arcdone+alphaaoa+vsint+vnavpseudo+shallowlead+vnavrwy+ktrackseg+navcycle+navpreload+shorttitle+alphafilter+tightleadbank`  
-**Release date:** 2026-12-11  
+**Version:** `1.3.0`  
+**Release date:** 2026-12-25  
 **Platform:** Windows x64 (`64/win.xpl`)  
-**Package:** `757LVNAVPlus-win-1.2.91.zip`  
-**win.xpl SHA256:** `A9BA445F6C8CFF9135286E174FC3E620E20615A511868504444B0E0CF9B816FF`  
-**zip SHA256:** computed after packaging (see the release announcement / HANDOFF)
+**Package:** `757LVNAVPlus-win-1.3.0.zip`  
+**win.xpl size / SHA256:** 3,910,427 B / `5FE0D265E6D4C78E02980F97571BAF0D3FB483FD77850A38F2D1CC6A7C9EA269`  
+**Package size / zip SHA256:** recorded in `backup/757LVNAVPlus-1.3.0.sha256`
 
-> **建议勾选 Pre-release。** 这仍是实验分支：LNAV 转弯、VNAV 剖面的参数都可
-> 在 cfg 里单独关闭或调整。
+> **建议勾选 Pre-release。** 这是模拟增强层，不是认证导航；本版改动尚未经过实飞验证。
 
-> **使用前必做 / BEFORE FIRST USE**
->
-> 必须把至少一部 CDU 停在 **LEGS** 页面（优先右 CDU），否则插件无法扫描航路，
-> LNAV 增强不会生效。
->
-> **使用 FMS `DIR`（直飞）前，必须把 LNAV 数据源切换为 `GPS CDI` 并保持到下一个航点；本插件不自动检测 DIR。**
+> **使用前必做：** 至少一部 CDU 停在 **LEGS** 页（优先右 CDU）；使用 FMS `DIR` 前把
+> LNAV 数据源切换为 `GPS CDI` 并保持到下一个航点。
 
 ---
 
 ## 中文
 
-### 本版重点
+### 1.3.0 本版重点：RF 弧的径向捕获、入口与换向
 
-本版把 1.2.79 之后的一组实飞修复合并为一个发布包，重点在 VNAV 剖面、
-迎角前馈和导航数据加载；LNAV 的转弯律只做了浅弯提前量和分段增益两处收敛，
-没有改动 RF 弧分支、`FlybyArcDesiredTrueDeg` 和中段坡度律本体。
-
-### VNAV
-
-- **剖面从跑道/进近终点反推**（`+vnavrwy`）：`BuildVnavProfile` 不再把航线
-  最后一个高度约束当终点，而是取最低的已发布高度（同值取最后一个）。ZSNJ
-  航线里 `FF06 1810 -> ZSNJ06 9700 -> NJ411 3940 -> ... -> NJ116 5910`
-  的复飞段不再把下降剖面抬高约 4,000 ft（旧版 FL200 的 `path` 为 41,398 ft，
-  一直 `ROUTE HOLD`）。
-- **迎角前馈 + VS 积分**（`+alphaaoa+vsint`）：`θ = γ_req + α`，α 用实测值、
-  bias 兜底；叠加 VS 误差积分，消除纯 P 的 500–650 fpm 静差。新 cfg 键
-  `vnav_takeover_alpha_ff`、`vnav_takeover_ki`、`vnav_takeover_i_max_deg`。
-- **α 前馈滤波**（`+alphafilter`）：实测 α 掉点/恢复时（实飞 6.49 ↔ 2.52）
-  不再让 `θ` 产生 3–4° 的方波。α 先经 1.5 s 低通，再以 0.5°/s 斜率限幅；
-  低于 bias 的样本保持最后有效值并缓慢向 bias 衰减。`VNAV TAKEOVER` 日志的
-  `a=` 是滤波后的有效 α，可直接看斜率。
-- **伪点过滤**（`+vnavpseudo`）：`(500)/(520)` 等 50,000 ft 哨兵不再被当作
-  高度约束。
-
-### LNAV
-
-- **浅弯提前量封顶**（`+shallowlead`）：`Δ ≤ 45°` 的弯把名义滚入提前量封顶
-  到计划切线距离，避免 30° 小弯在切点前就转出 14°。新 cfg 键
-  `lnav_turn_shallow_lead_factor`（默认 1.0，0 关闭）。
-- **中段 kTrack 分段**（`+ktrackseg`）：弧前 22% 用 0.5、22%–44% 平滑过渡到
-  主增益，之后用主增益；修掉 NJ112 90° 弯“先右、再左卸、再右”的 S 形。
-  实机 `lnav_turn_fd_k_track=1.4`，新键 `lnav_turn_fd_k_track_entry=0.5`。
-- **小半径 lead 坡度上限**（`+tightleadbank`）：计划半径 < 1.8 NM 且转弯
-  ≥ 75° 时，lead 窗口的坡度上限为 12°（`lnav_turn_fd_tight_lead_bank_deg`）。
-  NJ112 1.5 NM/90.2° 弯原来进弧前已转 24°，中段再把坡度压到 6.5°；现在
-  进弧前约 12–13°，中段回到 22°，弧更圆。高速大半径 90° 弯和 RF 不变。
-- **弧完成释放**（`+arcdone`）：`TurnHoldStillNeeded` 在弧完成后返回 false，
-  不再把已飞完的弯重新闩住。
-- 其余保留：lead intercept、roll-out 剩余转角、方向舵贴弧辅助；
-  RF 弧分支与中段律本体未改。
-
-### 显示与加载
-
-- **导航数据周期**（`+navcycle`）：状态窗显示
-  `NAVDATA : AIRAC 2612 26/NOV/2026 - 23/DEC/2026 [FF757 STSFF]`，启动日志
-  同步记录；优先读 `Custom Data/STSFF/navdata/cycle_info.txt`。
-- **导航索引预建**（`+navpreload`）：Waypoints/Navaids/Airports/earth_fix
-  在插件启动时一次建索引，扫航点不再在主线程读 9–15 MB 文件。实测首次航线
-  解析从 793 ms 降到 0.19 ms（启动期约 1.3 s，两个 NavDatabase 各一份）。
-- **短标题**（`+shorttitle`）：状态窗首行只显示 `757 LNAV/VNAV Plus v1.2.90`；
-  完整实验串仍在启动日志和 About 里。
+1. **RF 径向瞄准距离默认 0.8 NM**（`lnav_rf_radial_lookahead_nm`，clamp 0.05–2.0）。RF 目标航迹 =
+   飞机当前径向的切线 + `atan2(径向误差, L)`，限 ±30°。0.8 NM 下 0.05 / 0.07 / 0.15 NM 的径向误差
+   分别转动目标约 3.6° / 5.0° / 10.6°，±30° 钳位要到 0.46 NM 误差才触发，修正量与误差成比例、
+   落在坡度权限之内。本版改的是这个键的代码默认值与随包文档；RF 坡度律、±10° 航迹 trim、
+   径向闭环 8/8/6、8° 反坡上限与坡度上限都没有动。
+2. **反向换向只做前半程并与本弧律混合**：后继 RF 弧方向相反、且入口切线与本弧出口切线连续时，
+   换向窗口按 `0.5 × omegaRev × (reqBank + nextReq) / max(rollRateRev, 0.5)` 计算，上限为本弧的 30%；
+   出口切线处 blend ≤ 0.5，目标航向不冻结、径向捕获不丢；已换腿后直接使用发布的摆动坡度。
+   `LNAV servo` 日志里的 `rfp=` 是预滚/摆动权重。
+3. **lead-in 入口航点按 ident 重新解析**；前一段本身是 RF 弧时，lead-in 走本弧入口切线而不是弦向。
+4. **圆内修正下限带误差门限**：|rerr| ≤ 0.15 NM 保持 35% 标称坡度（不许过零），0.15–0.35 NM 线性
+   淡出，更大误差回到 8° 反向上限——坏入口仍拿得到反向权限把误差收回来。
+5. **入口预滚 8 s 弧长**（`lnav_rf_roll_lead_sec=8`，0 关闭）：活动 RF 腿处于 lead-in 时提前按计划
+   弧坡度建立坡度（同向已建坡度保持、同向截获 ≤6°、FD 杆领先 ≤8°）。
+6. **版本串**：状态窗、日志启动行与 About 显示干净的 `v1.3.0`。
 
 ### 验证
 
-- 935 项单元测试 0 失败（683 / 48 / 37 / 25 / 27 / 12 / 58 / 45），
-  `ctest` 8/8。
-- 关键回退证明：去掉剖面终点截断、去掉 earth_fix 索引、改回生 α 前馈，
-  都会精确触发对应的失败用例。
+- `ctest` **17/17 通过**，全量 **1030 项检查 0 失败**（guidance 683 / cdu 48 / cifp 45 /
+  procedure 27 / procedure_route 27 / bank 12 / sequencing 64 / rudder 54 / rf_bank 70）；
+  `rf_entry_test` 与 7 个 lr330 目标打印 PASS。
+- 宿主入口模型（R6 / 375 kt / 8 s 预滚，默认 0.8 NM 前视）：有预滚最大路径误差 **0.058 NM**、
+  无预滚对照 **0.083 NM**；断言为有预滚 ≤0.06 NM、无预滚 >0.05 NM。
+- 以上是宿主测试，不是 X-Plane 实飞精度或 RNP 认证。实飞检查点见 `HANDOFF.md` §8.0be：
+  LS608 交点入口角差、弧中 `rerr` 是否收敛、入弧 `corr` 是否仍撞 ±30° 钳位。
 
-### 已知问题
+### 发布包
 
-- **VNAV 交权台阶**：`VNAV TAKEOVER → ROUTE/MCP → VNAV mode not detected`
-  切换时仍可能有 1–4° 的俯仰台阶（本次只修了 α 方波，未做无扰交权）。
-- **浅弯视觉**：30° 左右的弯切点前仍会略微内切；可把
-  `lnav_turn_shallow_lead_factor` 调到 0.8–0.9，或把
-  `lnav_turn_fd_k_track_entry` 降到 0.3–0.4。
-- **A/B 语义**：VNAV 仍沿用 A=ceiling / B=floor 的 1.2.79 语义；跑道终点已
-  修正，后续再对照 FMS 路径评估是否改成 A=floor。
-- 转弯、VNAV 参数都是实验值，按自己的机模/手感在 cfg 里微调。
-
-### 主要新增 cfg 键
-
-| 键 | 默认/实机 | 说明 |
-| --- | --- | --- |
-| `lnav_turn_shallow_lead_factor` | 1.0 | 浅弯提前量封顶倍数，0 关闭 |
-| `lnav_turn_fd_k_track` | 1.4（实机） | 中段主增益；默认 2.5 |
-| `lnav_turn_fd_k_track_entry` | 0.5 | 弧前 22% 的入口增益 |
-| `lnav_turn_fd_tight_radius_nm` | 1.8 | 小半径弯判定半径；0 关闭 |
-| `lnav_turn_fd_tight_lead_bank_deg` | 12 | 小半径大转角弯的 lead 坡度上限 |
-| `vnav_takeover_alpha_ff` | 1 | 使用实测 α；0 回到 bias |
-| `vnav_takeover_ki` | 4e-5 | VS 误差积分增益 |
-| `vnav_takeover_i_max_deg` | 2.0 | 积分限幅（度） |
-
-完整键表见 `docs/CONFIG.md`。
+- `757LVNAVPlus-win-1.3.0.zip`：`757LVNAVPlus/64/win.xpl` 排第一，包内二进制与上表 SHA256 一致。
+  安装：把 `757LVNAVPlus` 放进机模的 `plugins/` 目录。
+- `757LVNAVPlus-src-1.3.0.zip`：源码、测试、构建文件、全部文档及四组复核材料
+  （`analysis/rf_review_20261222/`、`analysis/rud_review_20261222/`、
+  `analysis/rf_entry_late_20261222/`、`analysis/rf_containment_20261222/`）。
+- 实机 cfg：删掉 `757LVNAVPlus.cfg` 即回到本版默认（前视 0.8 NM）；已写入 0.8 的 cfg 无需改动。
+- 设计、日志证据、cfg 备份和回退路径见 `HANDOFF.md` §8.0bd / §8.0be；本版包校验见
+  `backup/757LVNAVPlus-1.3.0.sha256`。MIT，Copyright (c) 2026 JACKGONG。
 
 ---
 
-## English (summary)
+## English
 
-This release merges the post-1.2.79 fixes into one Windows x64 package:
+### 1.3.0 focus: RF radial capture, entry and reversal
 
-- VNAV profile anchored on the runway/approach end (excludes the missed
-  approach), measured-alpha feed-forward with a VS integral, pseudo-fix
-  filtering, and a 1.5 s / 0.5 deg-per-second filter on alpha so an AoA
-  dataref dropout cannot step the pitch command by 3-4 degrees.
-- LNAV shallow-corner lead cap and segmented mid-arc kTrack (0.5 at entry,
-  blending to 1.4); the RF arc law and the mid-arc bank function itself are
-  unchanged.
-- Status window shows the navdata AIRAC cycle; nav indexes are preloaded at
-  plugin start; the status heading is the short numeric version.
+1. **RF radial look-ahead defaults to 0.8 NM** (`lnav_rf_radial_lookahead_nm`, clamp 0.05–2.0).
+   The RF target course is the tangent at the aircraft's current radial plus
+   `atan2(radialErr, L)`, clamped ±30°.  At 0.8 NM a 0.05 / 0.07 / 0.15 NM radial error rotates the
+   target about 3.6° / 5.0° / 10.6°, and the ±30° clamp is not reached until 0.46 NM, so the
+   correction stays proportional to the error and inside the available bank authority.  This
+   release changes that key's code default and the shipped documentation; the RF bank law, the
+   ±10° track trim, the 8/8/6 radial loop, the 8° reverse-bank cap and the bank limits are unchanged.
+2. **A tangent-continuous reversal does only its first half, blended with this arc's law:** when
+   the next RF arc turns the opposite way and its entry tangent equals this arc's exit tangent, the
+   swing window is `0.5 × omegaRev × (reqBank + nextReq) / max(rollRateRev, 0.5)`, capped at 30 % of
+   this arc; the blend is at most 0.5 at the exit tangent, the target course is not frozen and radial
+   capture is not dropped; after the leg has advanced the published swing bank is used directly.
+   `rfp=` in the `LNAV servo` log is the pre-roll / swing weight.
+3. **The lead-in entry waypoint is re-resolved by ident**, and a chained RF predecessor makes the
+   lead-in follow this arc's entry tangent instead of the chord.
+4. **The inside-correction floor is band-limited:** 35 % of the nominal bank up to 0.15 NM, fading
+   linearly to nothing at 0.35 NM, beyond which the bounded 8° reverse bank is back — a bad entry
+   still gets reverse authority to recover.
+5. **8 s-of-arc entry pre-roll** (`lnav_rf_roll_lead_sec=8`, 0 disables): while an active RF leg is
+   in lead-in the bank is established early from the planned arc bank (same-sign hold, ≤6° same-sign
+   intercept, FD bar at most 8° ahead of the wings).
+6. **Version string:** the status window, the startup log line and About show a clean `v1.3.0`.
 
-935 unit checks, 0 failures; `ctest` 8/8.
+### Verification
 
-Known: the VNAV authority handoff (`TAKEOVER -> ROUTE/MCP -> not detected`)
-can still step pitch; this build only fixes the alpha square wave.
+- `ctest` **17/17**, **1030 checks, 0 failures** (guidance 683 / cdu 48 / cifp 45 / procedure 27 /
+  procedure_route 27 / bank 12 / sequencing 64 / rudder 54 / rf_bank 70); `rf_entry_test` and the
+  seven lr330 targets print PASS.
+- Host entry model (R6 / 375 kt / 8 s pre-roll, default 0.8 NM look-ahead): max path error
+  **0.058 NM** with pre-roll, **0.083 NM** without; asserts with-pre-roll ≤0.06 NM and no-pre-roll
+  >0.05 NM.
+- Host tests only, not X-Plane flight proof or RNP certification.  Flight checks are in
+  `HANDOFF.md` §8.0be: the LS608 junction entry-angle difference, whether mid-arc `rerr` converges,
+  and whether the entry `corr` still hits the ±30° clamp.
 
-**Before first use:** leave at least one CDU on the LEGS page; switch the
-LNAV source to `GPS CDI` before using FMS `DIR`.
+### Assets
+
+- `757LVNAVPlus-win-1.3.0.zip`: `757LVNAVPlus/64/win.xpl` comes first and the packaged binary
+  matches the SHA256 above.  Install: drop `757LVNAVPlus` into the aircraft's `plugins/` folder.
+- `757LVNAVPlus-src-1.3.0.zip`: sources, tests, build files, all documentation and the four review
+  bundles (`analysis/rf_review_20261222/`, `analysis/rud_review_20261222/`,
+  `analysis/rf_entry_late_20261222/`, `analysis/rf_containment_20261222/`).
+- Aircraft cfg: deleting `757LVNAVPlus.cfg` restores this release's defaults (0.8 NM look-ahead);
+  a cfg that already carries 0.8 needs no change.
+- Design, log evidence, cfg backups and rollback paths are in `HANDOFF.md` §8.0bd / §8.0be; this
+  release's checksums are in `backup/757LVNAVPlus-1.3.0.sha256`.  MIT, Copyright (c) 2026 JACKGONG.

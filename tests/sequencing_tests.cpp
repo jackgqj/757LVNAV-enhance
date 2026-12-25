@@ -218,6 +218,16 @@ int main() {
         const Pt q = Dest(c, normalize360(l.rfRadialStartDeg - 22.5), 3.0);
         CHECK(ClampAdvancePastRfArcs(r, 1, 3, q.lat, q.lon) == 2,
               "an unflown RF arc is not sequenced over");
+        CHECK(ClampAdvancePastRfArcs(r, 2, 3, q.lat, q.lon) == 2,
+              "the active RF leg itself is held until its exit radial");
+        // Even when the next leg is ALSO RF, the current RF arc must remain
+        // held.  The 1.2.95 entry special case lacked this guard and released
+        // LS608->LS610 at arc 13.2/18.4 (1.2.95 flight line 1203).
+        r.legs[3].rfArc = true; r.legs[3].rfTurn = -1;
+        r.legs[3].rfRadiusNm = 3.0; r.legs[3].rfTotalSweptDeg = 90.0;
+        r.legs[3].rfEntryWpt = 2;
+        CHECK(!ActiveFixReached(r, 2, q.lat, q.lon),
+              "next RF arc must not release the active RF arc early");
         // Past the exit radial: the advance is allowed.
         const Pt e = Dest(c, normalize360(l.rfRadialEndDeg - 5.0), 3.0);
         CHECK(ClampAdvancePastRfArcs(r, 1, 3, e.lat, e.lon) == 3,
@@ -415,6 +425,54 @@ int main() {
         const Pt end = ArcPoint(hc307, crsIn307, delta307, radius, 90.0);
         CHECK(StallEscapeTarget(r, 1, end.lat, end.lon) == 2,
               "stall escape advances once the arc is rolled out");
+    }
+
+    // ---- RF entry must advance at its entry fix, not 1.5 NM past it --------
+    {
+        // Real ZUUU-style geometry from the 1.2.93 flight of 2026-12-22:
+        // IDBON -> LS983 (straight), LS983 -> LS985 (RF R12, +75 deg).  The
+        // page showed LS985 while the aircraft was still ~0.2 NM short of
+        // LS983; the ordinary ActiveFixReached overflown gate held the old
+        // fix until 1.5 NM past it, so the first RF frame was already 7.5 deg
+        // into the arc.  LR330 advances its track at the fix, and its RF
+        // entry rule suppresses the chord fly-by; do the same here.
+        RouteSnapshot r;
+        r.valid = true;
+        r.sourceRoute = true;
+        AddFix(r, "IDBON", 29.673332, 91.324997);
+        AddFix(r, "LS983", 29.728027, 91.500084);
+        AddFix(r, "LS985", 29.652861, 91.766975);
+        RouteLeg l0; l0.firstWpt = 0; l0.lastWpt = 0;
+        RouteLeg l1; l1.firstWpt = 0; l1.lastWpt = 1;
+        RouteLeg l2; l2.firstWpt = 1; l2.lastWpt = 2;
+        l2.rfArc = true; l2.rfTurn = +1; l2.rfRadiusNm = 12.0;
+        l2.rfTotalSweptDeg = 75.0; l2.rfEntryWpt = 1;
+        r.legs = {l0, l1, l2};
+        r.activeWpt = 1; r.activeLeg = 1; r.nextLeg = 2;
+        const Pt ls983{29.728027, 91.500084};
+        const double inbound = bearingTrue(29.673332, 91.324997,
+                                           29.728027, 91.500084);
+        const Pt before = Dest(ls983, normalize360(inbound + 180.0), 0.25);
+        CHECK(ActiveFixReached(r, 1, before.lat, before.lon, inbound),
+              "next leg RF: release the entry fix before it is overflown");
+        CHECK(ClampAdvancePastRfArcs(r, 1, 2, before.lat, before.lon) == 2,
+              "the one-leg page advance into RF is not clamped away");
+        // Control: an ordinary next leg must keep the pre-fix hold.  Removing
+        // the RF flag makes LS983 the start of a normal fly-by corner again.
+        r.legs[2].rfArc = false;
+        CHECK(!ActiveFixReached(r, 1, before.lat, before.lon, inbound),
+              "ordinary next leg still holds the corner before the fix");
+        // Sanity: an RF arc two legs away does not release the current
+        // ordinary corner early (the immediate next leg is still non-RF).
+        RouteSnapshot r2 = MakeSupa8D();
+        r2.legs[2].rfArc = true; r2.legs[2].rfTurn = -1;
+        r2.legs[2].rfRadiusNm = 3.0; r2.legs[2].rfTotalSweptDeg = 90.0;
+        r2.legs[0].inboundCourseValid = true;
+        r2.legs[0].inboundCourseTrueDeg = 234.0;
+        const Pt hc604{kHc604Lat, kHc604Lon};
+        const Pt ordinaryBefore = Dest(hc604, normalize360(234.0 + 180.0), 8.0);
+        CHECK(!ActiveFixReached(r2, 0, ordinaryBefore.lat, ordinaryBefore.lon),
+              "RF two legs away does not release an ordinary fly-by early");
     }
 
     std::printf("sequencing tests: %d checks, %d failures\n", g_checks, g_failures);

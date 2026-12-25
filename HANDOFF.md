@@ -1,12 +1,170 @@
 # 757 LNAV/VNAV Plus — 项目交接文档
 
-**生成日期：** 2026-11-29  
-**适用源码：** 两条线。**当前包：** `757LVNAVPlus-win-1.2.79.zip`（1,075,603 B，16 项，zip sha `A6E059EA…6CD1`，12-06 10:3x 打包，含 1.2.79 发布说明）。**1.2.56 发布包（从分支 `tolix-turn` 打出，`master` 尚未合并）**：`1.2.56-EXPERIMENT+fdlead+cdi4+seqfix`，12-03 13:2x 重打、**未上传**。**当前工作区 / build**：`1.2.91-EXPERIMENT+…+alphafilter+tightleadbank`（12-11 18:1x 构建并部署，见 §8.0ap；含 1.2.87–1.2.90 全部改动）；**当前机模**：同一版本 `1.2.91-…`（sha `A9BA445F…B816FF`，14 导入 / 4 入口，**待实飞**；现役 1.2.90 已备份 `win.xpl.bak-1.2.90`，`692A4100…B03D794CF`；1.2.86 备份 `win.xpl.bak-1.2.86`；1.2.79 回退备份 `win.xpl.bak-1.2.79`）。改动前代码已备份 `757LVNAVPlus-src-1.2.87-preindex.zip`（499,580 B）+ 未提交补丁。上一版 `1.2.56+cdi4`（13:2x 部署、未飞；直航段 0.1 NM 停车修复见 §8.0f）。上一版 `1.2.55-EXPERIMENT+…+turnhold+bnkscale`（06:5x 部署，实飞四轮；浅弯满坡度见 §8.0e；`+turnhold` 06:2x 实飞一轮：换腿不再拆弯，但 AND 处 3.4° 的小弯被满 22° 坡度带出 6.8° 摆动。上一轮：`+latchfix` 21:5x 实飞一轮，卡死已消失但转弯被换腿提前拆掉、出弯过冲 1.2°/0.19 NM，见 §8.0d；`+fdturn3` 21:2x 的航向卡死见 §8.0c；第一版 `+fdturn2` 06:2x 见 §8.0b）
+**历史生成日期：** 2026-11-29（最新状态见上方 2026-12-25 通知）  
+**适用源码：** 两条线。**当前包：** `757LVNAVPlus-win-1.2.79.zip`（1,075,603 B，16 项，zip sha `A6E059EA…6CD1`，12-06 10:3x 打包，含 1.2.79 发布说明）。**1.2.56 发布包（从分支 `tolix-turn` 打出，`master` 尚未合并）**：`1.2.56-EXPERIMENT+fdlead+cdi4+seqfix`，12-03 13:2x 重打、**未上传**。**当前工作区 / build**：`1.2.91-EXPERIMENT+…+tightleadbank`（12-18 重建，`+rffix` 已按用户要求回退，见 §8.0ar；含 1.2.91 及之前全部改动）；**当前机模**：仍是 `1.2.92-…`（sha `582CB518…F710`，**未重新部署**；要回 1.2.91 用 `win.xpl.bak-1.2.91`，`A9BA445F…B816FF`；1.2.90 备份 `win.xpl.bak-1.2.90`，`692A4100…B03D794CF`；1.2.86 备份 `win.xpl.bak-1.2.86`；1.2.79 回退备份 `win.xpl.bak-1.2.79`）。改动前代码已备份 `757LVNAVPlus-src-1.2.87-preindex.zip`（499,580 B）+ 未提交补丁。上一版 `1.2.56+cdi4`（13:2x 部署、未飞；直航段 0.1 NM 停车修复见 §8.0f）。上一版 `1.2.55-EXPERIMENT+…+turnhold+bnkscale`（06:5x 部署，实飞四轮；浅弯满坡度见 §8.0e；`+turnhold` 06:2x 实飞一轮：换腿不再拆弯，但 AND 处 3.4° 的小弯被满 22° 坡度带出 6.8° 摆动。上一轮：`+latchfix` 21:5x 实飞一轮，卡死已消失但转弯被换腿提前拆掉、出弯过冲 1.2°/0.19 NM，见 §8.0d；`+fdturn3` 21:2x 的航向卡死见 §8.0c；第一版 `+fdturn2` 06:2x 见 §8.0b）
 **文档目的：** 把当前工作区、构建/部署流程、配置、试验版设计、已知风险与回退路径交给下一个接手的人或 AI。  
 **回滚记录：** 2026-12-09 21:3x — 用户「回退v1.2.79」：1.2.82 实飞 VNAV takeover 未启用（全程 `ROUTE HOLD`，`path 39640 ft / dev -28520 ft`），根因是 §8.0ae 的 A/B 下限语义让剖面反推被后段爬升抬到 4 万英尺、`beforeTod` 闩锁永不解除。按用户要求整链回退：源码/测试/文档回到 `0c9b347`（1.2.79 + 范围标注），机模由 `win.xpl.bak-vsfeed` 还原为 1.2.79，现役 1.2.82 存 `win.xpl.bak-1.2.82`。重建 3,656,909 B / `b77d5937…`（与发布包 `794FE933…`、实飞备份 `BCC09098…` 只差链接器时间戳），回归 **886 项 0 失败**、ctest 8/8。新增 §8.0af。
-**最近更新：** 2026-12-11 18:1x — 用户「NJ112 小半径九十度弧仍过早转弯+反方向修正」→ `+tightleadbank`（1.2.91）。1.2.90 日志：进弧前 track 267.7 vs base 244.0（**提前转 23.7°**），弧中 kTrack 把 bankCmd 压到 6.5°（bank 最低 +6.5°，从未为负，所以反坡守卫无效）。修复：半径 <1.8 NM 且转弯 ≥75° 时，lead 坡度上限 12°（新键 `lnav_turn_fd_tight_radius_nm` / `_lead_bank_deg`）；中段仍回 22°。guidance 677→**683**、全量 **935 项 0 失败**、ctest 8/8；回退证明：禁用 cap → 精确 2 失败。构建 3,669,433 B / sha `A9BA445F…B816FF`，X-Plane 退出后已部署（备份 1.2.90）；发布包已重打 1.2.91（win 1,093,960 B / sha `370A6C3D…ED1FB35`，src 513,352 B / sha `B62D39D8…1655697`）；新增 §8.0ap。2026-12-11 15:5x — 发布包 1.2.90 已打：win 1,093,301 B / 16 项 / sha `91B44995…ADD78DD0`，src 511,667 B / 63 项 / sha `DEEACFA4…B3F2534`；详见 §8.0ao。2026-12-11 15:4x — 用户「VNAV 有时会发生升降舵上下震荡（可能是在抢控制权？」并只选「α 前馈低通+斜率限幅」→ `+alphafilter`（1.2.90）。日志 172 条 VNAV servo，`tgt` 有 10 次 ≥1.5° 阶跃、6 次 3–4.7° 方波，全部与 `aoa` 在 2.52↔6.49 之间跳变同步；`out` 每步 1–1.4°，升降舵跟随成上下震荡。另有一段 `VNAV TAKEOVER → ROUTE/MCP → VNAV mode not detected` 的交权台阶（`out` −4.39°），本次**未改**（用户只选了 α 滤波）。实现：α 一阶低通 τ=1.5 s + 0.5°/s 斜率限幅；α 低于 bias 时保持最后有效值并向 bias 缓慢衰减；首个样本初始化、释放时复位。guidance 671→**677**、全量 **929 项 0 失败**、ctest 8/8；回退证明：改回生 α → 精确 3 失败。已构建 3,668,921 B / sha `692A4100…B03D794CF`，X-Plane 退出后已部署（备份 1.2.86），新增 §8.0an。2026-12-11 15:2x — 用户截图指出状态窗标题被完整 `LVNV_VERSION` 撑满，要求「把这个标题改简短」→ `+shorttitle`（1.2.89）：`ShortVersion()` 取 `LVNV_VERSION` 第一个 `-` 之前的部分，状态窗首行只显示 `757 LNAV/VNAV Plus  v1.2.89`；日志启动行 / About / 插件描述仍保留完整实验标签。无行为/测试变化，全量 **923 项 0 失败**、ctest 8/8。已构建 3,668,409 B / sha `2DAA3AE9…F5A382B`；X-Plane 运行中未部署（1.2.87/1.2.88 也仍待部署，本版包含）；新增 §8.0am。2026-12-11 15:2x — 用户「扫航点时会有些许卡顿，查查原因」→ 实测懒加载：首次航线解析 **793 ms**（FF757 索引 ~406 ms + earth_fix 全扫 ~387 ms），第二次 0.00 ms；改为 `+navpreload`（1.2.88）：`NavDatabase::preload()` 在插件启动时把 Waypoints/Navaids/Airports/earth_fix 一次建成 700k 条有序索引（~11 MB），`scanEarthFix` 删除，`resolve` 不再读文件；`RouteReader/CduRouteReader/CifpProcedureDatabase` 提供 preload 委托，`XPluginStart` 调用并记录耗时。基准：单索引 preload **666 ms**，首次航线解析 **0.19 ms**，第二次 0.00 ms；CDU/CIFP 各一份索引，启动合计约 1.3 s / 22 MB。cifp 34→**37**、全量 **923 项 0 失败**、ctest 8/8；回退证明：删 `addEarthFixRows` → 精确 1 失败。已构建 3,667,557 B / sha `66FA1B37…1DCEF1D93`；**X-Plane 运行中未部署**（1.2.87 也仍待部署，本版包含）；改动前代码已备份 zip+patch。新增 §8.0al。2026-12-11 15:1x — 用户要求「加一个显示当前导航数据周期的功能」→ `+navcycle`（1.2.87）。新头文件 `src/navdata_cycle.h` 解析 Navigraph `cycle_info.txt`（`AIRAC cycle` / `Valid (from/to)`，处理 CRLF、去空白、支持 `Valid for AIRAC cycle` 行兜底）；启动时按 FF757 `Custom Data/STSFF/navdata/cycle_info.txt` → `Custom Data/cycle_info.txt` → `Resources/default data/cycle_info.txt` 顺序读取，日志写 `navdata: AIRAC 2612 (26/NOV/2026 - 23/DEC/2026) [FF757 STSFF]`，状态窗标题下新增 `NAVDATA : AIRAC ...` 行（窗口高度 380→400）。guidance 667→**671**、全量 **920 项 0 失败**、ctest 8/8；回退证明：parser 强制返回空 → 精确 3 失败。已构建 3,658,903 B / sha `28ADEB5E…AFF7C42A`；**X-Plane 运行中，未部署**；新增 §8.0ak。2026-12-10 22:3x — 用户「按分段方案改 cfg 到1.4」并「替换」：`+ktrackseg`（1.2.86）。中段 kTrack 分段：弧前 22% 用 0.5、22%–44% smoothstep 过渡到主增益，之后用主增益；`FdTurnArcBankDeg` 本体未动，只调度它的 kTrack 参数。新键 `lnav_turn_fd_k_track_entry=0.5`；实机 `lnav_turn_fd_k_track` 从 2.5 改为 **1.4**。servo 行加 `km=`。guidance 662→**667**、全量 **916 项 0 失败**、ctest 8/8；回退证明：强制 helper 返回主增益 → 3 个入口/过渡检查精确失败。已构建 3,660,066 B / sha `4E81B29D…05769B21`，X-Plane 退出后已部署（备份 `win.xpl.bak-1.2.85`），新增 §8.0aj。2026-12-10 22:2x — 用户确认「高度计算大问题」是 VNAV 剖面终点选到了复飞段，要求「从跑道开始反推」→ `+vnavrwy`（1.2.85）：`BuildVnavProfile` 在路线里找到**最低的已发布高度**（跑道/进近终点，同值取最后一个）截断约束表，复飞段的 ZSNJ06 9700/NJ411/NJ412/NJ116 不再影响下降剖面；被飞机越过的高度约束锚点保留。ZSNJ 例子：旧终点 NJ116 5910 把 FL200 的 path 抬到 41,398 ft（ROUTE HOLD），新终点 FF06 1810。A/B 语义仍保持 1.2.79 原样（A=ceiling），未重放 1.2.82 的 A=floor。guidance 660→**662**、全量 **911 项 0 失败**、ctest 8/8；回退证明：删掉截断 → 精确 2 失败。已构建并部署（3,659,505 B / sha `15E62E27…68A40B82`；备份 `win.xpl.bak-1.2.83`，实机 cfg 补 `lnav_turn_shallow_lead_factor=1`）；新增 §8.0ai。2026-12-10 22:1x — 用户「在 PD302 疑似提前切」→ 诊断确认是浅弯 FD 滚入提前量（30° 弯切点 0.7 NM，但 22° 坡需 ~17 s / 1.4 NM；转弯区 2.1 NM 外打开，切点已转 14°），FMS 的 PD302→PD307 序列发生在 0.7 NM 属正常 fly-by。按用户「方案 1」加 `+shallowlead`：`absDelta<=45°` 时把**名义**提前量封顶到计划切线距离（新键 `lnav_turn_shallow_lead_factor=1.0`，0 关闭），反坡/截获延长保留；90° 弯切线长于提前量，完全不受影响。guidance 657→**660**、全量 **909 项 0 失败**、ctest 8/8；回退证明：关 cap → 30° 用例精确 1 失败。已构建 3,658,993 B / sha `8C0C97F6…9C996393`；**X-Plane 运行中未部署**，新增 §8.0ah。2026-12-09 22:0x — 用户「按这个组合开始改」：重放 1.2.82 归档里安全的 LNAV `+arcdone`（弧完成释放；sticky+normal latch，补 NJ105 回归）与 VNAV `+alphaaoa+vsint`，并新增 `+vnavpseudo`（过滤 `(500)` 等伪点的 50000 ft 哨兵）；**不重放** 1.2.82 的 A/B 语义。guidance 637→**657**、全量 **906 项 0 失败**、ctest 8/8；回退证明：alpha 关→4 失败、积分关→3 失败、伪点过滤关→1 失败、arcComplete 守卫关→NJ105 用例 base=90 失败。已构建 3,658,481 B / sha `E68404E4…D2C727`，X-Plane 已退出，已部署（备份 `win.xpl.bak-1.2.79`）；新增 §8.0ag。2026-12-06 11:5x — 重跑 `tools/vnav_vs_sim.py` 复核（四档结论与首轮逐项一致：基线 vs −2500 对 req −3096、`pathErr` 永卡 +894 ft；只加积分约 780 s 归零、积分停在 −1.08° 未顶 2° 限幅；只加迎角约 660 s 归零；A+B 同 A、积分 0），随后把 1.2.81 装上机模：现役 1.2.79 先备份为 `win.xpl.bak-vsfeed`（`BCC09098…`，`cmp` 字节一致），新文件 `7A5F5471…3BB45B` 与 `build/dist` 逐字节相同且替换前已确认未被 X-Plane 映射，砍 PATH **4/4 入口**可加载；实机 cfg 只有 4 个旧键，`vnav_takeover_alpha_ff` 缺省即 1、`ki`/`i_max_deg` 同样走默认，**无需手改**。未飞行。2026-12-06 11:3x — 用户贴 VNAV 状态窗（`reqVS=-2869` / `vs=-2224`）问「REQ VS 怎么算的、机模为什么跟不上」。日志证明机模跟得住：真因是接管律的前馈用**平飞冻结的偏置 3.28°** 当迎角，而下降中实测迎角只有 ~2.2°，1° 的模型误差被只有 P 的环路留下 ~530 fpm 静差；剖面追赶项 643 fpm 与实际缺口 645 fpm 完全对上，`pathErr` 因此卡在 +965 ft 不收敛。改 `+alphaaoa+vsint`（1.2.81）：前馈改 `θ = γ_req + α`（α 读 `sim/flightmodel/position/alpha`，bias 降为兜底），加 VS 误差积分（`ki=4e-5`、限幅 2°、粗差冻结、改平清零），servo 行加 `pitch=/aoa=/g=/i=`。guidance 637→**652**、全量 **901 项 0 失败**、ctest 8/8；新增仿真 `tools/vnav_vs_sim.py`（基线复现实机 −2500 vs −3096 / +894 ft，A 或 B 单独都能收敛到 0）。已构建 3,658,957 B / sha `7A5F5471…3BB45B`（当时 X-Plane 运行中未部署，11:5x 已装）；新增 §8.0ac。2026-12-06 10:2x — 用户实飞 1.2.79 后报「有些许震荡」（切点附近坡度命令掉到 0 → 卸到 3° → 再顶 25°，§8.0ab），随即要求「回退成 1.2.79」。1.2.80 `+arcpathlaw`（k_track 2.5→0.5、切点误差只做阻尼）**未飞即回退**：commit `273beb6` revert 掉 `8f9aa1b`，`git diff 3b88ef1` 为空；工作保留在 tag `archive/arcpathlaw-1.2.80`。重建 3,656,909 B，与机模 1.2.79 只差 6 字节链接器时间戳；637 checks 0 失败、ctest 8/8。机模本来就没换过，实机 cfg 无需改动。新增 §8.0ab。2026-12-06 09:1x — 用户报「发生过早回正（弯还没转完就开始回正了）」。实飞日志（1.2.78，NINAS 159.0→68.7，90.3° 左）证实改出窗按「计划转弯率÷FD slew+5 s 尾」折算，在 arc 62.3/90.3 **还剩 24.8°** 时就亮 `ro=1`，机翼到 arc 83.9 已平（差出航向 9.2°）；真因是 FF757 卸坡只有 1.0–1.2°/s，旧窗口假设与杆同速。改 `+rolloutremain`：改出权重由**剩余转角**驱动（`w=1` 直到出航向进入 `lnav_turn_fd_roll_out_err_deg`=8° 内，再按比例卸），删 tail/margin 两键、servo 加 `rt=`。guidance 634→**637**、全量 **886 项 0 失败**、ctest 8/8；`1.2.79-…+rolloutremain` 已构建（3,656,909 B，sha `BCC09098…F99D79`，14 导入、砍 PATH 3/3），**X-Plane 运行中未部署**；新增 §8.0aa。2026-12-06 08:4x — 用户实飞 1.2.77（`+arcrudder`，cfg arc_k=0.4/arc_max=0.15 生效、assist 符号/限幅核对正确）后仍报「依然飞出去」（NINAS→LASAM 90.3° 左弯 ND 绿弧东偏）。日志 `.workbuddy/log-1206-arcrudder-tuned.log`（1169 行）证实真因在 **lead 窗 intercept 停滞**：lead 开启时 track 179.5 vs 入航向 159（~20° 未收敛）、xtk −0.16，1.2.77 lead 律纯 schedule+hold → bankCmd 随 w 只到 −12，飞机切点后才穿过入航线（切点 xtk +0.09 NM、外漂 ~8°）；弧中 rerr 单调 +0.07→+0.66、bank 整弯钉 −25.7（tangent 参考随自身 radial 外移，track 误差仅 ~4°）。assist 为反应量（0.4·w·rerr，被总限幅 0.25 压到有效 −0.09）非主因、未动。次生 bug：config Save 不写 `rudder_coord_arc_k/arc_max`（Load 有），退出即丢调参。修复 `+leadintercept`：guidance.h 新纯函数 `FdTurnLeadInterceptDeg`（仅同向 err×arcBank>0 加 sign(arcBank)·min(k·|err|,6°)，反号预滚归零防 12-05 卸坡回归）+ `FdTurnLeadBankDeg` 组合（schedule/hold+intercept，±25 钳位）+ `FdTurnInterceptLeadSec`；guidance.cpp leadSec=max(leadSec, min(base+interceptSec, 2×base))（≤24 s，reversal/nearArc 护栏不变）；plugin.cpp lead 分支改调组合函数；config.cpp Save 补两键。RF 分支/`FlybyArcDesiredTrueDeg`/中段律/roll-out 未动。guidance 618→**634**、全量 **883 项 0 失败**（634/48/34/25/27/12/58/45）、ctest **8/8**；临时令 intercept 恒 0 → 精确 5 个新增用例失败 → 恢复 → 0。`1.2.78-…+arcrudder+leadintercept` X-Plane 退出后部署（3,656,909 B，sha `84672255…0365` 双向 MATCH、版本串/14 导入/砍 PATH 3/3），换下的 1.2.77 存 `win.xpl.bak-arcrudder`（`B9EE6DE1…7DC1`）；cfg（备份 `757LVNAVPlus.cfg.bak-leadintercept`）补回 `rudder_coord_arc_k=0.4`/`rudder_coord_arc_max=0.15`（上次退出被 Save bug 丢掉），此后 Save 修复保证不再丢；新增 §8.0z；**未飞行**。2026-12-06 07:4x — 用户定调「NINAS到LASAM 这段弧要跟线的话，只靠滚转不够，得靠方向舵一起辅助（适时调整）」→ `+arcrudder`：复用 ruddercoord 加性 `rudder_trim` 通道叠加贴弧辅助项 `RudderArcAssistTrim`（弧外 rerr>0 舵入弯收紧、弧内舵出弯放宽；随前馈权重 w 淡入淡出=适时；0.05 NM 死区、单独限幅 0.08、共享 slew 0.4/s 与总限幅 0.25；仅合成 flyby 弧，RF 腿不受影响；fight/beta 保护原样、无 override）。新 cfg 键 `rudder_coord_arc_k=0.25`、`rudder_coord_arc_max=0.08`（用户 cfg 未改）。bank 律/RF/lead 时序未动。rudder 33→45、全量 **867 项 0 失败**、ctest 8/8；反号回退精确 5 失败。`1.2.77-…+leadhold+arcrudder` X-Plane 退出后部署（3,656,909 B，sha `B9EE6DE1…7DC1` 双向 MATCH、版本串/14 导入/砍 PATH 3/3）；被换下的 1.2.75 同 sha 覆盖 `bak-rollinlead`；新增 §8.0y；**未飞行**。2026-12-06 03:4x — 用户实飞 1.2.76（`+leadhold`）后报「转的明显不对」（ND 绿色预计弧半径明显偏大、贴不上洋红弧），中断日志分析并指示「回退上一版」：X-Plane 退出后已恢复 `win.xpl.bak-rollinlead`（**1.2.75**，sha `A6A8B848…B993` 一致、版本串/14 项导入/砍 PATH 3/3 全过），换下的 1.2.76 存 `win.xpl.bak-leadhold`（`E6851925…82B4`）。**机模现 = 1.2.75；工作区源码与 build/dist 仍 = 1.2.76**。1.2.76 实飞日志已拷 `.workbuddy/log-1206-leadhold.log`（90,787 B）：首弯 lead 窗 w 斜坡与切点坡度已正常（bankCmd -0.9→-22、切点 bank -20.4→-22），但弧中 bankCmd 被卸（-12.8→+0.3）、rerr 负（弧内）、xtk 增至 -1.7 NM——中段律表现待分析（用户中断，未定论）。2026-12-06 03:1x — 用户实飞 1.2.75（`+rollinlead`）后报「依然飞出去：NINAS到LASAM的这段弧」。日志 `.workbuddy/log-1205-rollinlead-ninas.log` 证实 1.2.75 lead 时序正确（w 切点前到 1），真因是 **bank 命令组装**（plugin.cpp `ComputeBankTarget`）lead 窗与 roll-out 窗的 trackErr 对抗前馈：lead 窗 track 过冲入航向卸坡（NINAS 切点 bankCmd -9.6、bank -9.7，应 -22；L953 首弯切点 -4.5=-22+2.5×7）、track 未到入航向又早钉 -25（L1049-1055，w 仅 0.03-0.37）；roll-out 窗 ~20° 出航向误差钉 ±25（L1201-1278 w 0.99→0.50 期间 bankCmd 恒 -25、bank -19.6→-25 不卸反深；L1485-1560/L1894+ 同型），改平拖到弧结束后、下一弯带 -24.5 残坡进区，级联污染 → 切点坡度不足飞弧外、中段整弯钉 -25（rerr +0.19、xtk -1.1 NM）、预计线 standoff。修复 `+leadhold`：两窗去 trackErr 改纯前馈 schedule——lead 窗 `FdTurnLeadInBankDeg = arcBank×max(w, holdFrac)`（holdFrac=同向 clamp(|bank|/|arcBank|,0,1)，只增不卸）、roll-out `bank = w×arcBank` 随 wOut 淡出；新 `turnLeadIn` 标志；RF 分支/中段律/1.2.75 lead 时序未动。guidance 603→618、全量 **855 项 0 失败**、`ctest` 8/8；临时回退标志精确 3 失败。`1.2.76-…+rollinlead+leadhold` X-Plane 退出后构建部署（3,656,397 B，sha `E6851925…82B4`，机模字节一致、版本串确认、14 项导入、砍 PATH 3/3），换下的 1.2.75 存 `win.xpl.bak-rollinlead`（`A6A8B848…B993`）；cfg 未改；新增 §8.0x；**未飞行**。2026-12-05 22:3x — 用户实飞 1.2.74（`enable_rudder_coord=1`）后报「航迹预计线还是没贴上去」，要求回 bank/几何通道排查。日志 `.workbuddy/757LVNAVPlus-rudder-test.log` 证实 beta≈0（方向舵协调有效、非根因）；真因是滚入提前量 12 s < 22°/1.6°/s=13.75 s，且前馈权重只在 lead 窗末 2 s ramp → 切点机翼 -2.8°、弧外偏把中段 `bankCmd` 整弯钉 -25°、预计线不贴弧。修复 `+rollinlead`：lead 自动扩到 |弧坡度|/有效滚转率+lag（新键 `lnav_turn_fd_roll_in_lag_sec=3.0`）、w 切点前 lag 秒到 1；RF 分支/中段律未动。guidance 594→603、全量 **840 项 0 失败**、`ctest` 8/8；临时回退三处旧律精确 3 失败。`1.2.75-…+ruddercoord+rollinlead` 22:2x 构建、X-Plane 退出后部署（3,656,397 B，sha `A6A8B848…B993`，机模字节一致、版本串确认、14 项导入、砍 PATH 3/3），换下的 1.2.74 存 `win.xpl.bak-ruddercoord`（`65025BC1…DC44`）；cfg 未改（新键首启自动持久化）；新增 §8.0w；**未飞行**。2026-12-05 16:2x — 用户实飞 1.2.71 后报「有轻微过冲」。日志 `.workbuddy/log-1205-synthturn-0900.log`（文件名 0900 系误标，实为 16:21 那班，v1.2.71，1283 行 / 194 servo 帧）证实 **1.2.71 的 synthturn 修复有效**：HC601 左转 89.8°（base 249.2）在 DER24 重投影到 HC601 头上（L717）及 FMS 切腿（L848）后仍保持 `src=ROUTE/SYNTH tb=-22`，正常滚出释放（L920–922）。过冲真因是**重扫删除已过航点导致 LEGS 重编号、保持中的转弯被丢/错锚**：HC307 弯（159.4→68.8，90.6° 左）武装后（L929，arc 40.8/90.6 L969），L970 重扫删 DER24（`wpts 30→29`，`wpt[0]` DER24→HC601），索引整体前移，锁存（按裸索引保存）错锚到出航腿 HC307→HC306，L1036 弯消失（`tb=0/0 tot=0 arc=0 base=68.7 dist=16.0 net=1 track112.2`），从 43° 外满坡度直航截获，track 冲到 65.5（过 68.8 约 3.3°，L1112）；HC306 弯（68.8→118.1，49.3° 右）同样在 L1144 重扫删 HC601（`wpts 29→28`）后丢失（L1207 `base=118.1 track75.7 xtk+1.42 net=1 tb=0/0`），track 到 121.4+（过 118.1 约 3.3°，L1283），伴一次短暂 `NAV UNABLE RNP ANP 2.64`（L1206，L1210 清除）。修复：锁存增存**拐点航点 ident**（`latchedCornerId_`），每帧按 ident 在当前 LEGS 表重解析 `latchedLeg_`/`turnHoldLeg_`，重编号不再错锚；拐点本身离表才丢锁存。RF 分支、synthturn 守卫、短腿守卫均未动。guidance 582→**588**，全量 **792 项 0 失败**、`ctest` 7/7；新增回归用例（删 AAA 使索引前移，断言锁存重解析回同一入航腿；临时禁用重解析精确复现 3 处失败：base 89.999、弧丢失）。`1.2.72-EXPERIMENT+destakeover+vnavtrack+synthturn+turnholdident` 已构建并于 **16:53 部署**（X-Plane 已退出；3,651,976 B，sha `453C7601…4CA0`，机模字节一致、版本串确认、14 项导入、砍 PATH 仅 System32+XPLM_64.dll 后 3/3 入口可加载），换下的 1.2.71 存 `win.xpl.bak-synthturn`（`4F657724…0B86`）；cfg 无新键；新增 §8.0t；**未飞行**。2026-12-05 08:5x — 用户「继续」：分析 12-04 18:33 实飞日志（v1.2.70，ZSHC RWY24，`.workbuddy/log-1204-shortleg-1833.log`）发现 **DER24 合成伪点重投影把保持中的转弯翻向**：HC601 左转 89.8° 飞到一半，FMS 切腿触发重扫，DER24 从机场漂到飞机后 7.9 NM，`DER24->HC601` 变成 ~19 NM 长腿躲过 1.2.70 的短腿守卫，base 从 249.2 翻成 51.8、held 转弯翻成右转 107.6°，xtk 涨到 +4.96、`NAV UNABLE RNP ANP 2.09`。修复：synthetic 起点与占位伪点同等排除（`legStillAhead` 不锁存漂移线；入航几何即使长腿也用 CDI 航向重建），RF 分支未动。guidance 571→582，全量 **786 项 0 失败**、`ctest` 7/7；X-Plane 已退出，`1.2.71-EXPERIMENT+destakeover+vnavtrack+synthturn` 已部署（`4F657724…`，14 项导入，砍 PATH 3/3 入口），换下的 1.2.70 存 `win.xpl.bak-shortleg`；cfg 无新键；新增 §8.0s；**未飞行**。2026-12-04 18:12 — 用户「读文档并安装 1.2.70」：X-Plane 已退出，`1.2.70-EXPERIMENT+destakeover+vnavtrack+shortleg` 已部署到机模（`67D151E8…`，字节比对一致，14 项导入，砍 PATH 3/3 入口可加载），换下的 1.2.63 存 `win.xpl.bak-1.2.63`；回退链按机模目录现状重建为 1.2.69 / 1.2.68 / 1.2.66；cfg 无新键不用改；回归 **775 项 0 失败**、`ctest` 7/7；**未飞行**。2026-12-03 20:2x — 用户追问「能不再发生吗」。`+seqoutbound` 只是可恢复；真正要堵的是「拐点还在前面却去飞出航向」这一状态本身。已在 ROUTE 分支加**几何守卫**：要飞的腿若其起始点仍在飞机前方（带符号投影 < −0.5 NM）且该弯 > 5°，直接拒绝这条腿、继续飞前一条腿，弯的弧照常按提前量武装；`refusedLeg` 进日志（`ref=`）。它与锁存无关（锁存依赖 `legStillAhead`，正是被重编号搞乱的那个函数），单测就是关掉 `lnav_turn_latch` 跑的：旧代码上 `base` 给出 357.3（出航向）且完全没有弯，新代码给出 282.1 + 75° 弯。测试 **730 项**，新增 §8.0i，部署 `+legstart`。19:5x — 用户指出上一轮「航向卡死」的成因：**提前转向，所以没触发前移**。日志（`.workbuddy/log-1203-seqguard-1952.log`，ZSPD 16R，140 帧）证实：SS303 是 75° 右转（288→357，460 kt，计划半径 7.6 NM，切线点在点前 5.9 NM），但伺服行在飞机还在 288 航向、离点 7 NM 时就变成 `base=3.8`（出航向）、`xtk=+7.28`，直航段律给出 60° 截获、25° 坡度，飞机在点前 7 NM 就右转到 356；7.6 NM 半径的转弯再也回不到线，最终在点东侧 6 NM 平行飞出，三个释放门限（`|cross|<0.5`/`<2`）全部不成立 → 活动点不前进、FMS 页不前进、制导又把飞不了的弯重新武装（`arc` 钉在 75.2/75.2、`dist` 5.4→6.0 增长）。已修并部署 `+seqoutbound`（航迹已转上出航向即视为过点；弧必须离计划圆足够近才启用），测试 **724 项**，新增 §8.0h。19:4x — 用户报「航向卡死」。日志（`.workbuddy/log-1203-destakeover-1930.log`，19:2x 的 `+destakeover+seqescape`）查明：飞机离 PD311 还有 **6.5 NM**、横向偏出 5.4 NM，`CDU stall escape` 就把活动腿 2 跳到 3，制导按 `PD311 -> PD302`（base 258.9）从 6 NM 外给 `corr -40`、25° 坡度，**提前 6 NM 右转 100°**，随后 80 帧 `CDU active sync rejected` 拒绝回 2。修复 `kOverflownCrossNm = 2.0`（两个 overflown 判定都要求横向 < 2 NM），新增 §8.0g，测试 **717 项**；部署 `+seqguard`（19:3x，未飞），上一版存 `win.xpl.bak-seqescape`。13:2x — 按用户要求**仍以 1.2.56 发布**：版本串改为 `1.2.56-EXPERIMENT+fdlead+cdi4+seqfix`，把直航段停车修复并入 1.2.56 条目（不再单列 1.2.57）；`RELEASE_NOTES.md` / `README.md` / `CHANGELOG.md` 同步为**实测 ≤0.03 NM**（原写 0.1 NM、0.05 做不到）、669 项测试；重打 win 包（1,034,956 B，zip sha `88D984BD…ED30`）。13:04 曾装 `1.2.57` 串（`3CC4…`）。之后按「回 0 再快些」把直航段增益 10→20 °/NM、上限 6→8°、门限 0.015→0.008，版本串改 `+cdi4` 重打（`4F0FEA26…`）。13:2x X-Plane 退出后已换装，机模 cfg 的三行也改成 8 / 20 / 0.008（旧 cfg 备份 `757LVNAVPlus.cfg.bak-cdi4`），**未飞行**。12:5x — 定版 **1.2.56**（`+fdlead+cdi2+seqfix`），`RELEASE_NOTES.md` 重写为中英双语 1.2.56 版，README 两半同步（版本行、FD 转弯律、浅弯缩放、换腿保持、22° 计划坡度、3°/s 杆速率、安全限值表、故障排查、658 项测试），`CHANGELOG.md` 置顶 1.2.56 条目并把五轮 dev build 改标 `1.2.56 dev build N`；打包 `757LVNAVPlus-win-1.2.56.zip`（1,033,122 B，zip sha `ADA75A79…447E9`）与源码包，**未上传 GitHub、未部署**（X-Plane 运行中）。12:4x 追加：README 在「使用前必做」、功能概览首条、安全限值表三处（中英各一份）明确 **LNAV 横向精度约 0.1 NM、0.05 NM 做不到**，「限制与免责」重写该条为设计取舍；因 README 随包，两个包已重打（win sha `ADA75A79…447E9`、src sha `5B9ACE38…1887`）。12:4x 清理根目录：删 4 个分支测试包（fdturn3/turnhold 的 win+src）、80 MB 调试符号与旧二进制（`*.pdb`、`plugin.lib`、根 `win.xpl`、`backup-win-4C30.xpl`）、`b757_vnav_descent.py` 与临时 html（该 py 被 git 跟踪，已 `git rm`）；根目录从 97 MB 降到约 15 MB。06:55 — `+turnhold` 实飞（06:2x）暴露新问题：AND 处只有 **3.4°** 的转角，弧坡度仍按计划取满 **22°**，FD 给到 +19°、实际坡度 +15°，航迹从 59.3° 摆到 **66.1°**（超 3.2°），随后只能反向压 −5° 拉回——用户描述为「过 AND 后往反方向转了」。已修并部署 `+bnkscale`（弧坡度按转角缩放，25° 以上才给满坡度，下限 15%），新增 §8.0e；测试 658 项。上一轮 22:10 — `+latchfix` 实飞（21:5x）确认卡死消失，但暴露两个新问题：① FMS 在转弯半径内提前切腿，转弯被拆掉、出弯过冲 1.2°/0.19 NM；② 直航段偏差停在 0.11～0.16 NM 不收（`bankCmd` 归零）。已修 ①：新增**转弯保持**（弧上把角锁存，序列到了也不放，直到机翼对上出站航向 2° 内），部署 `+turnhold`（未飞行），新增 §8.0d；版本 / 二进制 / 测试（649 项）/ 备份 / 哈希表同步。② 仍未改，见 §8.0d 末与 §11。
+**历史更新截至：** 2026-12-18 — 用户「恢复1.2.91的代码」→ 回退 `+rffix`：工作区/build 回到 `1.2.91-…+tightleadbank`（重建 `3524EC6C…9F0090`，935 项 0 失败、ctest 8/8），机模仍是 1.2.92 未动，见 §8.0ar。2026-12-17 09:3x — 用户「把 RF 段的逻辑移植到 FF757（修复的部分）」→ `+rffix`（1.2.92，X-Plane 退出后已部署，待实飞，见 §8.0aq）。2026-12-11 18:1x — 用户「NJ112 小半径九十度弧仍过早转弯+反方向修正」→ `+tightleadbank`（1.2.91）。1.2.90 日志：进弧前 track 267.7 vs base 244.0（**提前转 23.7°**），弧中 kTrack 把 bankCmd 压到 6.5°（bank 最低 +6.5°，从未为负，所以反坡守卫无效）。修复：半径 <1.8 NM 且转弯 ≥75° 时，lead 坡度上限 12°（新键 `lnav_turn_fd_tight_radius_nm` / `_lead_bank_deg`）；中段仍回 22°。guidance 677→**683**、全量 **935 项 0 失败**、ctest 8/8；回退证明：禁用 cap → 精确 2 失败。构建 3,669,433 B / sha `A9BA445F…B816FF`，X-Plane 退出后已部署（备份 1.2.90）；发布包最终版 1.2.91（win 1,094,834 B / sha `050AC0E4…D165D9C2`，src 515,294 B / sha `A037F9B1…34B25666`）；新增 §8.0ap。2026-12-11 15:5x — 发布包 1.2.90 已打：win 1,093,301 B / 16 项 / sha `91B44995…ADD78DD0`，src 511,667 B / 63 项 / sha `DEEACFA4…B3F2534`；详见 §8.0ao。2026-12-11 15:4x — 用户「VNAV 有时会发生升降舵上下震荡（可能是在抢控制权？」并只选「α 前馈低通+斜率限幅」→ `+alphafilter`（1.2.90）。日志 172 条 VNAV servo，`tgt` 有 10 次 ≥1.5° 阶跃、6 次 3–4.7° 方波，全部与 `aoa` 在 2.52↔6.49 之间跳变同步；`out` 每步 1–1.4°，升降舵跟随成上下震荡。另有一段 `VNAV TAKEOVER → ROUTE/MCP → VNAV mode not detected` 的交权台阶（`out` −4.39°），本次**未改**（用户只选了 α 滤波）。实现：α 一阶低通 τ=1.5 s + 0.5°/s 斜率限幅；α 低于 bias 时保持最后有效值并向 bias 缓慢衰减；首个样本初始化、释放时复位。guidance 671→**677**、全量 **929 项 0 失败**、ctest 8/8；回退证明：改回生 α → 精确 3 失败。已构建 3,668,921 B / sha `692A4100…B03D794CF`，X-Plane 退出后已部署（备份 1.2.86），新增 §8.0an。2026-12-11 15:2x — 用户截图指出状态窗标题被完整 `LVNV_VERSION` 撑满，要求「把这个标题改简短」→ `+shorttitle`（1.2.89）：`ShortVersion()` 取 `LVNV_VERSION` 第一个 `-` 之前的部分，状态窗首行只显示 `757 LNAV/VNAV Plus  v1.2.89`；日志启动行 / About / 插件描述仍保留完整实验标签。无行为/测试变化，全量 **923 项 0 失败**、ctest 8/8。已构建 3,668,409 B / sha `2DAA3AE9…F5A382B`；X-Plane 运行中未部署（1.2.87/1.2.88 也仍待部署，本版包含）；新增 §8.0am。2026-12-11 15:2x — 用户「扫航点时会有些许卡顿，查查原因」→ 实测懒加载：首次航线解析 **793 ms**（FF757 索引 ~406 ms + earth_fix 全扫 ~387 ms），第二次 0.00 ms；改为 `+navpreload`（1.2.88）：`NavDatabase::preload()` 在插件启动时把 Waypoints/Navaids/Airports/earth_fix 一次建成 700k 条有序索引（~11 MB），`scanEarthFix` 删除，`resolve` 不再读文件；`RouteReader/CduRouteReader/CifpProcedureDatabase` 提供 preload 委托，`XPluginStart` 调用并记录耗时。基准：单索引 preload **666 ms**，首次航线解析 **0.19 ms**，第二次 0.00 ms；CDU/CIFP 各一份索引，启动合计约 1.3 s / 22 MB。cifp 34→**37**、全量 **923 项 0 失败**、ctest 8/8；回退证明：删 `addEarthFixRows` → 精确 1 失败。已构建 3,667,557 B / sha `66FA1B37…1DCEF1D93`；**X-Plane 运行中未部署**（1.2.87 也仍待部署，本版包含）；改动前代码已备份 zip+patch。新增 §8.0al。2026-12-11 15:1x — 用户要求「加一个显示当前导航数据周期的功能」→ `+navcycle`（1.2.87）。新头文件 `src/navdata_cycle.h` 解析 Navigraph `cycle_info.txt`（`AIRAC cycle` / `Valid (from/to)`，处理 CRLF、去空白、支持 `Valid for AIRAC cycle` 行兜底）；启动时按 FF757 `Custom Data/STSFF/navdata/cycle_info.txt` → `Custom Data/cycle_info.txt` → `Resources/default data/cycle_info.txt` 顺序读取，日志写 `navdata: AIRAC 2612 (26/NOV/2026 - 23/DEC/2026) [FF757 STSFF]`，状态窗标题下新增 `NAVDATA : AIRAC ...` 行（窗口高度 380→400）。guidance 667→**671**、全量 **920 项 0 失败**、ctest 8/8；回退证明：parser 强制返回空 → 精确 3 失败。已构建 3,658,903 B / sha `28ADEB5E…AFF7C42A`；**X-Plane 运行中，未部署**；新增 §8.0ak。2026-12-10 22:3x — 用户「按分段方案改 cfg 到1.4」并「替换」：`+ktrackseg`（1.2.86）。中段 kTrack 分段：弧前 22% 用 0.5、22%–44% smoothstep 过渡到主增益，之后用主增益；`FdTurnArcBankDeg` 本体未动，只调度它的 kTrack 参数。新键 `lnav_turn_fd_k_track_entry=0.5`；实机 `lnav_turn_fd_k_track` 从 2.5 改为 **1.4**。servo 行加 `km=`。guidance 662→**667**、全量 **916 项 0 失败**、ctest 8/8；回退证明：强制 helper 返回主增益 → 3 个入口/过渡检查精确失败。已构建 3,660,066 B / sha `4E81B29D…05769B21`，X-Plane 退出后已部署（备份 `win.xpl.bak-1.2.85`），新增 §8.0aj。2026-12-10 22:2x — 用户确认「高度计算大问题」是 VNAV 剖面终点选到了复飞段，要求「从跑道开始反推」→ `+vnavrwy`（1.2.85）：`BuildVnavProfile` 在路线里找到**最低的已发布高度**（跑道/进近终点，同值取最后一个）截断约束表，复飞段的 ZSNJ06 9700/NJ411/NJ412/NJ116 不再影响下降剖面；被飞机越过的高度约束锚点保留。ZSNJ 例子：旧终点 NJ116 5910 把 FL200 的 path 抬到 41,398 ft（ROUTE HOLD），新终点 FF06 1810。A/B 语义仍保持 1.2.79 原样（A=ceiling），未重放 1.2.82 的 A=floor。guidance 660→**662**、全量 **911 项 0 失败**、ctest 8/8；回退证明：删掉截断 → 精确 2 失败。已构建并部署（3,659,505 B / sha `15E62E27…68A40B82`；备份 `win.xpl.bak-1.2.83`，实机 cfg 补 `lnav_turn_shallow_lead_factor=1`）；新增 §8.0ai。2026-12-10 22:1x — 用户「在 PD302 疑似提前切」→ 诊断确认是浅弯 FD 滚入提前量（30° 弯切点 0.7 NM，但 22° 坡需 ~17 s / 1.4 NM；转弯区 2.1 NM 外打开，切点已转 14°），FMS 的 PD302→PD307 序列发生在 0.7 NM 属正常 fly-by。按用户「方案 1」加 `+shallowlead`：`absDelta<=45°` 时把**名义**提前量封顶到计划切线距离（新键 `lnav_turn_shallow_lead_factor=1.0`，0 关闭），反坡/截获延长保留；90° 弯切线长于提前量，完全不受影响。guidance 657→**660**、全量 **909 项 0 失败**、ctest 8/8；回退证明：关 cap → 30° 用例精确 1 失败。已构建 3,658,993 B / sha `8C0C97F6…9C996393`；**X-Plane 运行中未部署**，新增 §8.0ah。2026-12-09 22:0x — 用户「按这个组合开始改」：重放 1.2.82 归档里安全的 LNAV `+arcdone`（弧完成释放；sticky+normal latch，补 NJ105 回归）与 VNAV `+alphaaoa+vsint`，并新增 `+vnavpseudo`（过滤 `(500)` 等伪点的 50000 ft 哨兵）；**不重放** 1.2.82 的 A/B 语义。guidance 637→**657**、全量 **906 项 0 失败**、ctest 8/8；回退证明：alpha 关→4 失败、积分关→3 失败、伪点过滤关→1 失败、arcComplete 守卫关→NJ105 用例 base=90 失败。已构建 3,658,481 B / sha `E68404E4…D2C727`，X-Plane 已退出，已部署（备份 `win.xpl.bak-1.2.79`）；新增 §8.0ag。2026-12-06 11:5x — 重跑 `tools/vnav_vs_sim.py` 复核（四档结论与首轮逐项一致：基线 vs −2500 对 req −3096、`pathErr` 永卡 +894 ft；只加积分约 780 s 归零、积分停在 −1.08° 未顶 2° 限幅；只加迎角约 660 s 归零；A+B 同 A、积分 0），随后把 1.2.81 装上机模：现役 1.2.79 先备份为 `win.xpl.bak-vsfeed`（`BCC09098…`，`cmp` 字节一致），新文件 `7A5F5471…3BB45B` 与 `build/dist` 逐字节相同且替换前已确认未被 X-Plane 映射，砍 PATH **4/4 入口**可加载；实机 cfg 只有 4 个旧键，`vnav_takeover_alpha_ff` 缺省即 1、`ki`/`i_max_deg` 同样走默认，**无需手改**。未飞行。2026-12-06 11:3x — 用户贴 VNAV 状态窗（`reqVS=-2869` / `vs=-2224`）问「REQ VS 怎么算的、机模为什么跟不上」。日志证明机模跟得住：真因是接管律的前馈用**平飞冻结的偏置 3.28°** 当迎角，而下降中实测迎角只有 ~2.2°，1° 的模型误差被只有 P 的环路留下 ~530 fpm 静差；剖面追赶项 643 fpm 与实际缺口 645 fpm 完全对上，`pathErr` 因此卡在 +965 ft 不收敛。改 `+alphaaoa+vsint`（1.2.81）：前馈改 `θ = γ_req + α`（α 读 `sim/flightmodel/position/alpha`，bias 降为兜底），加 VS 误差积分（`ki=4e-5`、限幅 2°、粗差冻结、改平清零），servo 行加 `pitch=/aoa=/g=/i=`。guidance 637→**652**、全量 **901 项 0 失败**、ctest 8/8；新增仿真 `tools/vnav_vs_sim.py`（基线复现实机 −2500 vs −3096 / +894 ft，A 或 B 单独都能收敛到 0）。已构建 3,658,957 B / sha `7A5F5471…3BB45B`（当时 X-Plane 运行中未部署，11:5x 已装）；新增 §8.0ac。2026-12-06 10:2x — 用户实飞 1.2.79 后报「有些许震荡」（切点附近坡度命令掉到 0 → 卸到 3° → 再顶 25°，§8.0ab），随即要求「回退成 1.2.79」。1.2.80 `+arcpathlaw`（k_track 2.5→0.5、切点误差只做阻尼）**未飞即回退**：commit `273beb6` revert 掉 `8f9aa1b`，`git diff 3b88ef1` 为空；工作保留在 tag `archive/arcpathlaw-1.2.80`。重建 3,656,909 B，与机模 1.2.79 只差 6 字节链接器时间戳；637 checks 0 失败、ctest 8/8。机模本来就没换过，实机 cfg 无需改动。新增 §8.0ab。2026-12-06 09:1x — 用户报「发生过早回正（弯还没转完就开始回正了）」。实飞日志（1.2.78，NINAS 159.0→68.7，90.3° 左）证实改出窗按「计划转弯率÷FD slew+5 s 尾」折算，在 arc 62.3/90.3 **还剩 24.8°** 时就亮 `ro=1`，机翼到 arc 83.9 已平（差出航向 9.2°）；真因是 FF757 卸坡只有 1.0–1.2°/s，旧窗口假设与杆同速。改 `+rolloutremain`：改出权重由**剩余转角**驱动（`w=1` 直到出航向进入 `lnav_turn_fd_roll_out_err_deg`=8° 内，再按比例卸），删 tail/margin 两键、servo 加 `rt=`。guidance 634→**637**、全量 **886 项 0 失败**、ctest 8/8；`1.2.79-…+rolloutremain` 已构建（3,656,909 B，sha `BCC09098…F99D79`，14 导入、砍 PATH 3/3），**X-Plane 运行中未部署**；新增 §8.0aa。2026-12-06 08:4x — 用户实飞 1.2.77（`+arcrudder`，cfg arc_k=0.4/arc_max=0.15 生效、assist 符号/限幅核对正确）后仍报「依然飞出去」（NINAS→LASAM 90.3° 左弯 ND 绿弧东偏）。日志 `.workbuddy/log-1206-arcrudder-tuned.log`（1169 行）证实真因在 **lead 窗 intercept 停滞**：lead 开启时 track 179.5 vs 入航向 159（~20° 未收敛）、xtk −0.16，1.2.77 lead 律纯 schedule+hold → bankCmd 随 w 只到 −12，飞机切点后才穿过入航线（切点 xtk +0.09 NM、外漂 ~8°）；弧中 rerr 单调 +0.07→+0.66、bank 整弯钉 −25.7（tangent 参考随自身 radial 外移，track 误差仅 ~4°）。assist 为反应量（0.4·w·rerr，被总限幅 0.25 压到有效 −0.09）非主因、未动。次生 bug：config Save 不写 `rudder_coord_arc_k/arc_max`（Load 有），退出即丢调参。修复 `+leadintercept`：guidance.h 新纯函数 `FdTurnLeadInterceptDeg`（仅同向 err×arcBank>0 加 sign(arcBank)·min(k·|err|,6°)，反号预滚归零防 12-05 卸坡回归）+ `FdTurnLeadBankDeg` 组合（schedule/hold+intercept，±25 钳位）+ `FdTurnInterceptLeadSec`；guidance.cpp leadSec=max(leadSec, min(base+interceptSec, 2×base))（≤24 s，reversal/nearArc 护栏不变）；plugin.cpp lead 分支改调组合函数；config.cpp Save 补两键。RF 分支/`FlybyArcDesiredTrueDeg`/中段律/roll-out 未动。guidance 618→**634**、全量 **883 项 0 失败**（634/48/34/25/27/12/58/45）、ctest **8/8**；临时令 intercept 恒 0 → 精确 5 个新增用例失败 → 恢复 → 0。`1.2.78-…+arcrudder+leadintercept` X-Plane 退出后部署（3,656,909 B，sha `84672255…0365` 双向 MATCH、版本串/14 导入/砍 PATH 3/3），换下的 1.2.77 存 `win.xpl.bak-arcrudder`（`B9EE6DE1…7DC1`）；cfg（备份 `757LVNAVPlus.cfg.bak-leadintercept`）补回 `rudder_coord_arc_k=0.4`/`rudder_coord_arc_max=0.15`（上次退出被 Save bug 丢掉），此后 Save 修复保证不再丢；新增 §8.0z；**未飞行**。2026-12-06 07:4x — 用户定调「NINAS到LASAM 这段弧要跟线的话，只靠滚转不够，得靠方向舵一起辅助（适时调整）」→ `+arcrudder`：复用 ruddercoord 加性 `rudder_trim` 通道叠加贴弧辅助项 `RudderArcAssistTrim`（弧外 rerr>0 舵入弯收紧、弧内舵出弯放宽；随前馈权重 w 淡入淡出=适时；0.05 NM 死区、单独限幅 0.08、共享 slew 0.4/s 与总限幅 0.25；仅合成 flyby 弧，RF 腿不受影响；fight/beta 保护原样、无 override）。新 cfg 键 `rudder_coord_arc_k=0.25`、`rudder_coord_arc_max=0.08`（用户 cfg 未改）。bank 律/RF/lead 时序未动。rudder 33→45、全量 **867 项 0 失败**、ctest 8/8；反号回退精确 5 失败。`1.2.77-…+leadhold+arcrudder` X-Plane 退出后部署（3,656,909 B，sha `B9EE6DE1…7DC1` 双向 MATCH、版本串/14 导入/砍 PATH 3/3）；被换下的 1.2.75 同 sha 覆盖 `bak-rollinlead`；新增 §8.0y；**未飞行**。2026-12-06 03:4x — 用户实飞 1.2.76（`+leadhold`）后报「转的明显不对」（ND 绿色预计弧半径明显偏大、贴不上洋红弧），中断日志分析并指示「回退上一版」：X-Plane 退出后已恢复 `win.xpl.bak-rollinlead`（**1.2.75**，sha `A6A8B848…B993` 一致、版本串/14 项导入/砍 PATH 3/3 全过），换下的 1.2.76 存 `win.xpl.bak-leadhold`（`E6851925…82B4`）。**机模现 = 1.2.75；工作区源码与 build/dist 仍 = 1.2.76**。1.2.76 实飞日志已拷 `.workbuddy/log-1206-leadhold.log`（90,787 B）：首弯 lead 窗 w 斜坡与切点坡度已正常（bankCmd -0.9→-22、切点 bank -20.4→-22），但弧中 bankCmd 被卸（-12.8→+0.3）、rerr 负（弧内）、xtk 增至 -1.7 NM——中段律表现待分析（用户中断，未定论）。2026-12-06 03:1x — 用户实飞 1.2.75（`+rollinlead`）后报「依然飞出去：NINAS到LASAM的这段弧」。日志 `.workbuddy/log-1205-rollinlead-ninas.log` 证实 1.2.75 lead 时序正确（w 切点前到 1），真因是 **bank 命令组装**（plugin.cpp `ComputeBankTarget`）lead 窗与 roll-out 窗的 trackErr 对抗前馈：lead 窗 track 过冲入航向卸坡（NINAS 切点 bankCmd -9.6、bank -9.7，应 -22；L953 首弯切点 -4.5=-22+2.5×7）、track 未到入航向又早钉 -25（L1049-1055，w 仅 0.03-0.37）；roll-out 窗 ~20° 出航向误差钉 ±25（L1201-1278 w 0.99→0.50 期间 bankCmd 恒 -25、bank -19.6→-25 不卸反深；L1485-1560/L1894+ 同型），改平拖到弧结束后、下一弯带 -24.5 残坡进区，级联污染 → 切点坡度不足飞弧外、中段整弯钉 -25（rerr +0.19、xtk -1.1 NM）、预计线 standoff。修复 `+leadhold`：两窗去 trackErr 改纯前馈 schedule——lead 窗 `FdTurnLeadInBankDeg = arcBank×max(w, holdFrac)`（holdFrac=同向 clamp(|bank|/|arcBank|,0,1)，只增不卸）、roll-out `bank = w×arcBank` 随 wOut 淡出；新 `turnLeadIn` 标志；RF 分支/中段律/1.2.75 lead 时序未动。guidance 603→618、全量 **855 项 0 失败**、`ctest` 8/8；临时回退标志精确 3 失败。`1.2.76-…+rollinlead+leadhold` X-Plane 退出后构建部署（3,656,397 B，sha `E6851925…82B4`，机模字节一致、版本串确认、14 项导入、砍 PATH 3/3），换下的 1.2.75 存 `win.xpl.bak-rollinlead`（`A6A8B848…B993`）；cfg 未改；新增 §8.0x；**未飞行**。2026-12-05 22:3x — 用户实飞 1.2.74（`enable_rudder_coord=1`）后报「航迹预计线还是没贴上去」，要求回 bank/几何通道排查。日志 `.workbuddy/757LVNAVPlus-rudder-test.log` 证实 beta≈0（方向舵协调有效、非根因）；真因是滚入提前量 12 s < 22°/1.6°/s=13.75 s，且前馈权重只在 lead 窗末 2 s ramp → 切点机翼 -2.8°、弧外偏把中段 `bankCmd` 整弯钉 -25°、预计线不贴弧。修复 `+rollinlead`：lead 自动扩到 |弧坡度|/有效滚转率+lag（新键 `lnav_turn_fd_roll_in_lag_sec=3.0`）、w 切点前 lag 秒到 1；RF 分支/中段律未动。guidance 594→603、全量 **840 项 0 失败**、`ctest` 8/8；临时回退三处旧律精确 3 失败。`1.2.75-…+ruddercoord+rollinlead` 22:2x 构建、X-Plane 退出后部署（3,656,397 B，sha `A6A8B848…B993`，机模字节一致、版本串确认、14 项导入、砍 PATH 3/3），换下的 1.2.74 存 `win.xpl.bak-ruddercoord`（`65025BC1…DC44`）；cfg 未改（新键首启自动持久化）；新增 §8.0w；**未飞行**。2026-12-05 16:2x — 用户实飞 1.2.71 后报「有轻微过冲」。日志 `.workbuddy/log-1205-synthturn-0900.log`（文件名 0900 系误标，实为 16:21 那班，v1.2.71，1283 行 / 194 servo 帧）证实 **1.2.71 的 synthturn 修复有效**：HC601 左转 89.8°（base 249.2）在 DER24 重投影到 HC601 头上（L717）及 FMS 切腿（L848）后仍保持 `src=ROUTE/SYNTH tb=-22`，正常滚出释放（L920–922）。过冲真因是**重扫删除已过航点导致 LEGS 重编号、保持中的转弯被丢/错锚**：HC307 弯（159.4→68.8，90.6° 左）武装后（L929，arc 40.8/90.6 L969），L970 重扫删 DER24（`wpts 30→29`，`wpt[0]` DER24→HC601），索引整体前移，锁存（按裸索引保存）错锚到出航腿 HC307→HC306，L1036 弯消失（`tb=0/0 tot=0 arc=0 base=68.7 dist=16.0 net=1 track112.2`），从 43° 外满坡度直航截获，track 冲到 65.5（过 68.8 约 3.3°，L1112）；HC306 弯（68.8→118.1，49.3° 右）同样在 L1144 重扫删 HC601（`wpts 29→28`）后丢失（L1207 `base=118.1 track75.7 xtk+1.42 net=1 tb=0/0`），track 到 121.4+（过 118.1 约 3.3°，L1283），伴一次短暂 `NAV UNABLE RNP ANP 2.64`（L1206，L1210 清除）。修复：锁存增存**拐点航点 ident**（`latchedCornerId_`），每帧按 ident 在当前 LEGS 表重解析 `latchedLeg_`/`turnHoldLeg_`，重编号不再错锚；拐点本身离表才丢锁存。RF 分支、synthturn 守卫、短腿守卫均未动。guidance 582→**588**，全量 **792 项 0 失败**、`ctest` 7/7；新增回归用例（删 AAA 使索引前移，断言锁存重解析回同一入航腿；临时禁用重解析精确复现 3 处失败：base 89.999、弧丢失）。`1.2.72-EXPERIMENT+destakeover+vnavtrack+synthturn+turnholdident` 已构建并于 **16:53 部署**（X-Plane 已退出；3,651,976 B，sha `453C7601…4CA0`，机模字节一致、版本串确认、14 项导入、砍 PATH 仅 System32+XPLM_64.dll 后 3/3 入口可加载），换下的 1.2.71 存 `win.xpl.bak-synthturn`（`4F657724…0B86`）；cfg 无新键；新增 §8.0t；**未飞行**。2026-12-05 08:5x — 用户「继续」：分析 12-04 18:33 实飞日志（v1.2.70，ZSHC RWY24，`.workbuddy/log-1204-shortleg-1833.log`）发现 **DER24 合成伪点重投影把保持中的转弯翻向**：HC601 左转 89.8° 飞到一半，FMS 切腿触发重扫，DER24 从机场漂到飞机后 7.9 NM，`DER24->HC601` 变成 ~19 NM 长腿躲过 1.2.70 的短腿守卫，base 从 249.2 翻成 51.8、held 转弯翻成右转 107.6°，xtk 涨到 +4.96、`NAV UNABLE RNP ANP 2.09`。修复：synthetic 起点与占位伪点同等排除（`legStillAhead` 不锁存漂移线；入航几何即使长腿也用 CDI 航向重建），RF 分支未动。guidance 571→582，全量 **786 项 0 失败**、`ctest` 7/7；X-Plane 已退出，`1.2.71-EXPERIMENT+destakeover+vnavtrack+synthturn` 已部署（`4F657724…`，14 项导入，砍 PATH 3/3 入口），换下的 1.2.70 存 `win.xpl.bak-shortleg`；cfg 无新键；新增 §8.0s；**未飞行**。2026-12-04 18:12 — 用户「读文档并安装 1.2.70」：X-Plane 已退出，`1.2.70-EXPERIMENT+destakeover+vnavtrack+shortleg` 已部署到机模（`67D151E8…`，字节比对一致，14 项导入，砍 PATH 3/3 入口可加载），换下的 1.2.63 存 `win.xpl.bak-1.2.63`；回退链按机模目录现状重建为 1.2.69 / 1.2.68 / 1.2.66；cfg 无新键不用改；回归 **775 项 0 失败**、`ctest` 7/7；**未飞行**。2026-12-03 20:2x — 用户追问「能不再发生吗」。`+seqoutbound` 只是可恢复；真正要堵的是「拐点还在前面却去飞出航向」这一状态本身。已在 ROUTE 分支加**几何守卫**：要飞的腿若其起始点仍在飞机前方（带符号投影 < −0.5 NM）且该弯 > 5°，直接拒绝这条腿、继续飞前一条腿，弯的弧照常按提前量武装；`refusedLeg` 进日志（`ref=`）。它与锁存无关（锁存依赖 `legStillAhead`，正是被重编号搞乱的那个函数），单测就是关掉 `lnav_turn_latch` 跑的：旧代码上 `base` 给出 357.3（出航向）且完全没有弯，新代码给出 282.1 + 75° 弯。测试 **730 项**，新增 §8.0i，部署 `+legstart`。19:5x — 用户指出上一轮「航向卡死」的成因：**提前转向，所以没触发前移**。日志（`.workbuddy/log-1203-seqguard-1952.log`，ZSPD 16R，140 帧）证实：SS303 是 75° 右转（288→357，460 kt，计划半径 7.6 NM，切线点在点前 5.9 NM），但伺服行在飞机还在 288 航向、离点 7 NM 时就变成 `base=3.8`（出航向）、`xtk=+7.28`，直航段律给出 60° 截获、25° 坡度，飞机在点前 7 NM 就右转到 356；7.6 NM 半径的转弯再也回不到线，最终在点东侧 6 NM 平行飞出，三个释放门限（`|cross|<0.5`/`<2`）全部不成立 → 活动点不前进、FMS 页不前进、制导又把飞不了的弯重新武装（`arc` 钉在 75.2/75.2、`dist` 5.4→6.0 增长）。已修并部署 `+seqoutbound`（航迹已转上出航向即视为过点；弧必须离计划圆足够近才启用），测试 **724 项**，新增 §8.0h。19:4x — 用户报「航向卡死」。日志（`.workbuddy/log-1203-destakeover-1930.log`，19:2x 的 `+destakeover+seqescape`）查明：飞机离 PD311 还有 **6.5 NM**、横向偏出 5.4 NM，`CDU stall escape` 就把活动腿 2 跳到 3，制导按 `PD311 -> PD302`（base 258.9）从 6 NM 外给 `corr -40`、25° 坡度，**提前 6 NM 右转 100°**，随后 80 帧 `CDU active sync rejected` 拒绝回 2。修复 `kOverflownCrossNm = 2.0`（两个 overflown 判定都要求横向 < 2 NM），新增 §8.0g，测试 **717 项**；部署 `+seqguard`（19:3x，未飞），上一版存 `win.xpl.bak-seqescape`。13:2x — 按用户要求**仍以 1.2.56 发布**：版本串改为 `1.2.56-EXPERIMENT+fdlead+cdi4+seqfix`，把直航段停车修复并入 1.2.56 条目（不再单列 1.2.57）；`RELEASE_NOTES.md` / `README.md` / `CHANGELOG.md` 同步为**实测 ≤0.03 NM**（原写 0.1 NM、0.05 做不到）、669 项测试；重打 win 包（1,034,956 B，zip sha `88D984BD…ED30`）。13:04 曾装 `1.2.57` 串（`3CC4…`）。之后按「回 0 再快些」把直航段增益 10→20 °/NM、上限 6→8°、门限 0.015→0.008，版本串改 `+cdi4` 重打（`4F0FEA26…`）。13:2x X-Plane 退出后已换装，机模 cfg 的三行也改成 8 / 20 / 0.008（旧 cfg 备份 `757LVNAVPlus.cfg.bak-cdi4`），**未飞行**。12:5x — 定版 **1.2.56**（`+fdlead+cdi2+seqfix`），`RELEASE_NOTES.md` 重写为中英双语 1.2.56 版，README 两半同步（版本行、FD 转弯律、浅弯缩放、换腿保持、22° 计划坡度、3°/s 杆速率、安全限值表、故障排查、658 项测试），`CHANGELOG.md` 置顶 1.2.56 条目并把五轮 dev build 改标 `1.2.56 dev build N`；打包 `757LVNAVPlus-win-1.2.56.zip`（1,033,122 B，zip sha `ADA75A79…447E9`）与源码包，**未上传 GitHub、未部署**（X-Plane 运行中）。12:4x 追加：README 在「使用前必做」、功能概览首条、安全限值表三处（中英各一份）明确 **LNAV 横向精度约 0.1 NM、0.05 NM 做不到**，「限制与免责」重写该条为设计取舍；因 README 随包，两个包已重打（win sha `ADA75A79…447E9`、src sha `5B9ACE38…1887`）。12:4x 清理根目录：删 4 个分支测试包（fdturn3/turnhold 的 win+src）、80 MB 调试符号与旧二进制（`*.pdb`、`plugin.lib`、根 `win.xpl`、`backup-win-4C30.xpl`）、`b757_vnav_descent.py` 与临时 html（该 py 被 git 跟踪，已 `git rm`）；根目录从 97 MB 降到约 15 MB。06:55 — `+turnhold` 实飞（06:2x）暴露新问题：AND 处只有 **3.4°** 的转角，弧坡度仍按计划取满 **22°**，FD 给到 +19°、实际坡度 +15°，航迹从 59.3° 摆到 **66.1°**（超 3.2°），随后只能反向压 −5° 拉回——用户描述为「过 AND 后往反方向转了」。已修并部署 `+bnkscale`（弧坡度按转角缩放，25° 以上才给满坡度，下限 15%），新增 §8.0e；测试 658 项。上一轮 22:10 — `+latchfix` 实飞（21:5x）确认卡死消失，但暴露两个新问题：① FMS 在转弯半径内提前切腿，转弯被拆掉、出弯过冲 1.2°/0.19 NM；② 直航段偏差停在 0.11～0.16 NM 不收（`bankCmd` 归零）。已修 ①：新增**转弯保持**（弧上把角锁存，序列到了也不放，直到机翼对上出站航向 2° 内），部署 `+turnhold`（未飞行），新增 §8.0d；版本 / 二进制 / 测试（649 项）/ 备份 / 哈希表同步。② 仍未改，见 §8.0d 末与 §11。
 
 > 本文件是当前**唯一权威交接文档**。
+
+> **2026-12-25 发布包 V1.3.0（干净版本串，RF 径向前视默认 0.8）**：
+> 用户「打个发布包，版本定为 V1.3.0」。`src/version.h` 改为干净 `1.3.0`（去掉 `-EXPERIMENT` 与标签链）；
+> `src/config.h` 的 `lnavRfRadialLookaheadNm` 默认 0.18 → **0.8**，`tests/rf_entry_test.cpp` 默认值断言同步；
+> `tests/rf_bank_tests.cpp` 闭环模型 `kLookaheadNm` 0.18 → 0.8（与实机增益一致，§8.0be 根因 4），
+> 入口宿主模型峰值 0.040 → **0.058 NM**、无预滚对照 0.059 → **0.083 NM**，断言 ≤0.05 放宽为 ≤0.06
+> （用户选择「保持 0.8、断言放宽到实测值」）。`lnav_bank_max_deg` 保持 28。**未动** `src/guidance.cpp` RF 块、
+> `src/rf_bank.h` 律与 `src/plugin.cpp` RF 分支（受保护，本轮无需改）。文档同步 `README.md`（中英两半）、
+> `RELEASE_NOTES.md`（整篇重写为 1.3.0）、`CHANGELOG.md`（置顶条目）、`docs/CONFIG.md`。ctest **17/17**、
+> 全量 **1030 项 0 失败**；`build/dist/64/win.xpl` 3,910,427 B SHA256
+> `5FE0D265E6D4C78E02980F97571BAF0D3FB483FD77850A38F2D1CC6A7C9EA269`。包：
+> `757LVNAVPlus-win-1.3.0.zip`、`757LVNAVPlus-src-1.3.0.zip`，校验 `backup/757LVNAVPlus-1.3.0.sha256`。
+> **未部署到机模（机模仍是 1.2.126 `+rfswing+rfentryidx+rfinsidefloor`）、未上传 GitHub、未实飞。** 详见 §8.0bf。
+>
+> **2026-12-25 最新状态（1.2.126 `+rfswing+rfentryidx+rfinsidefloor`，RF 提前转向修复）**：
+> 修掉 12-25 16:58 实飞（ZULS RWY 28L）暴露的 RF 弧严重提前转向（leg2 入口提前 31°）。三条根因：
+> 今早 `+rfrevpre` 换向预滚窗口占弧 50% 且在交点前把整个坡度摆动做完并旁路 RF 律；`+rfauth`
+> （trim 6→10、径向下限 14°/NM）在浅弧把标称坡度抹零过零（`bankCmd=+0.7 tb=1/-11.0`）；
+> `rfEntryWpt` 过期使 lead-in 走弦向 `base=255.7`（真实入航向 269.2°）。改为半程混合预滚
+> （窗口 ≤30% 弧、出口切线 blend ≤0.5、不冻结目标航向）、带误差门限的圆内下限（≤0.15 NM 保 35%
+> 标称、0.15–0.35 NM 线性淡出、更大误差保留 8° 反向）、lead-in 按 ident 重解析入口航点 + 链式弧
+> 走入口切线。ctest **17/17**（rf_bank 70 checks 0 failures），win.xpl 3,910,427 B SHA256
+> `95F19F2DA6BB3442E9C52AA2424A176D9DCE3F891514EDB0C5A82D1107ED0D75`，已部署（今早版存
+> `win.xpl.bak-1.2.126-rfrevpre`）。**未实飞。** 详见 §8.0bd。
+>
+> **2026-12-23 最新状态（1.2.111，RF advance 更正为每帧feedback）**：撤销1.2.110
+> 的”调用请求=已排序”近似。新 `rf_advance_adapter.h` 从 RouteSnapshot+位置算
+> distToFix/legLen+2 nearFix、弧 along/remain(含负值)、closest/arcFinished、CDI
+> 距离/航向跳变 fmsSequenced、guidance flybyArcActive/turnProgress/source 判
+> arcBusy/syntheticArcBusy；plugin 每帧 computeLnav 后调用
+> RouteReader::observeRfAdvance 更新 DecideRfAdvance 的跨帧 ready latch（即使无排序
+> 请求），CduReader refresh 的 LrClamp 再消费上一采样决定。flight reset clears latch。
+> 仍为 FF757 自己的RouteSnapshot/CDU解析，未接LR330 fpln。ctest17/17，win.xpl
+> 3,898,616 B SHA256 `891B8ACEB7C73833236559A29E7984ECACAE1A90940871F137B86C45AB9CEF3D`，
+> 已部署（旧1.2.110存 `win.xpl.bak-1.2.110` / `backup\pre_lr330_rfadvance2_1.2.111\`）。未实飞。
+>
+> **上一状态（1.2.110，RF advance 近似版，已被1.2.111取代）**：新增
+> `src\lr330\rf_advance_adapter.h`，从 FF757 RouteLeg/位置计算 LR330
+> DecideRfAdvance 输入并保存跨帧 ready latch；`cdu_reader.cpp` 4个
+> ClampAdvancePastRfArcs调用点改为 LrClampAdvance（先几何clamp，再对活动RF腿调用
+> DecideRfAdvance；不 advance则保持原索引）。日志/行为未新增独立输出，代码注释标记
+> 1.2.110。ctest17/17，win.xpl 3,895,652 B SHA256
+> `7AEA4E21D298F6244960293254493089F8DF6ABE228AB2C37B6EB40289B0D6B8`，已部署
+> （旧1.2.109存 `win.xpl.bak-1.2.109` / `backup\pre_lr330_rfadvance_1.2.110\`）。未实飞。
+>
+> **上一状态（1.2.109，merge/reanchor 已接管 live CDU排序）**：新增
+> `src\lr330\cdu_book_adapter.h`（CduLeg↔交替waypoint/leg book，payload CduLeg
+> round-trip），`CduRouteReader::finishScan()` 的完整扫描扫描重扫现在先让
+> `PlanRouteBookMerge`/`ApplyRouteBookMerge` 决定 UseNew/KeepOld/Extend/Prepend，
+> `SelectReanchorWaypoint` 选择同一物理活动航点；只有适配器失败才回退旧
+> FF757 的 newFirstIdx 保留逻辑。原 CduLeg 竖直/速度/约束载荷随 waypoint payload
+> 保留；活动索引由 selected/2 映射。日志新增 `LR330 book takeover: action=...`。
+> **RF advance 还未改用 DecideRfAdvance（仍由现有 RF 径向守卫/Clamp 管），下一轮做。**
+> ctest17/17（新增 cdu_book_adapter 测试），win.xpl 3,897,506 B SHA256
+> `AFF87FC102F72BBD41F9B90F35D6922D5D312DCDFBC5AF3BDDEBAEC7DA4CCE6D`，已部署
+> （旧1.2.108存 `win.xpl.bak-1.2.108` / `backup\pre_lr330_booktakeover_1.2.109\`）。未实飞。
+>
+> **上一状态（1.2.108，撤销 LR330 FPLN解析迁移）**：用户明确
+> 「fpln.h 这个不要，仍然是FF757的解析」。已删除 `src\lr330\fpln.h`、
+> `tests\lr330_fpln_smoke_test.cpp` 和 CMake 的 `lr330_fpln_smoke` target；
+> `src\lr330\README.md`/迁移计划加护栏：**不移植 LR330 `fpln.h`/A330 CDU页面文本解析**，
+> 输入解析仍全部由 FF757 CduRouteReader/RouteReader/rteData/RouteSnapshot 负责；
+> LR330 迁移只从纯决策/几何核心与只读 RouteSnapshot 影子适配层开始。保留
+> 1.2.107 的 `lr330 shadow:` live日志。ctest **16/16**。版本
+> `1.2.108-…+lr330stage`，`win.xpl` 3,872,804 B，SHA256
+> `AED9356EEC8A1105AB6DD64EDE375D38FFC4FFF0E01B49DBF2470884AC28ACE4`，已部署
+> （旧1.2.107存 `win.xpl.bak-1.2.107` / `backup\pre_no_lr330_fpln_1.2.108\`）。未实飞。
+>
+> **上一状态（1.2.107，LR330 影子诊断已接 live）**：在1.2.106
+> `shadow_route.h` 基础上，plugin.cpp 的 `LogRouteSnapshot()` 末尾已调用
+> `BuildShadowRoute(r)`，在每次 route dump 末尾输出
+> `lr330 shadow: usable=… rows=… activeWptRow=… activeLegRow=… activeLegRf=… nextLegRf=…`。
+> 这是只读诊断，不馈送 guidance/sequencing；下一次实飞日志可对比 LR330影子映射
+> 与 FF757 live active。ctest **17/17**。版本 `1.2.107-…+lr330stage`，`win.xpl`
+> 3,872,804 B，SHA256
+> `E7C87738CD20DD24CB2CBAE497F82CFE21948A57A4BDE4772C27999EA3F3D8C2`，已部署
+> （旧1.2.106存 `win.xpl.bak-1.2.106` / `backup\pre_lr330_shadowlive_1.2.107\`）。未实飞。
+>
+> **上一状态（1.2.106，LR330 移植 Phase 2 起点）**：新增
+> `src\lr330\shadow_route.h`，首个只读 `RouteSnapshot → ShadowRoute` 适配层：生成
+> LR330 风格的交替 waypoint/leg 行、activeWpt/activeLeg 映射、RF flag/radius，且
+> `757lvnv_lr330_shadow_route_tests` 验证它驱动 `PlanRouteBookMerge` 的 KeepOld 判定。
+> 无 XPLM、无控制输出、未接入 live route；ctest **17/17**。版本
+> `1.2.106-…+lr330stage`，`win.xpl` 3,867,006 B，SHA256
+> `95CAEB0D9C4CAF664C0D9DB766610D6D13857D1FB6290A402EB0C45EF3EE803F`，已部署
+> （旧1.2.105存 `win.xpl.bak-1.2.105` / `backup\pre_lr330_shadow_1.2.106\`）。未实飞。
+>
+> **上一状态（1.2.105，LR330 移植 Phase 0+）**：在1.2.104基础上再纳入
+> LR330 `fpln.h`（FPLN页解析/竖直伪点过滤/页面身份/active-next选择）及
+> `757lvnv_lr330_fpln_smoke_tests`（爬升/下降夹具，纯解析），ctest **16/16**。
+> 仍未接入 win.xpl。版本 `1.2.105-…+lr330stage`，`win.xpl` 3,867,006 B，SHA256
+> `EBA0CC8D4CD03A3CF7013BC452515FC0AAD8BB6D99B718A1EB89D895C4144940`，已部署
+> （旧1.2.104存 `win.xpl.bak-1.2.104` / `backup\pre_lr330_fpln_1.2.105\`）。未实飞。
+>
+> **上一状态（1.2.104，LR330 移植 Phase 0+）**：在1.2.103基础上再纳入
+> LR330 `cifp_rf.h/.cpp`（纯CIFP RF解析/精确圆弧几何/懒加载机场索引）及原版
+> `cifp_rf_test`，CTest `757lvnv_lr330_cifp_rf` 通过（内联ZULS + 真实
+> `E:/SteamLibrary/steamapps/common/X-Plane 12/` 文件的懒惰加载/复位保留都PASS）。
+> ctest **15/15**，仍未接入 win.xpl。版本 `1.2.104-…+lr330stage`，`win.xpl` 3,867,006 B，
+> SHA256 `FB5291E1B81AA94856C5063A7F16433166B3CE3FC0558305D0FF3FBED9D7DCBF`，已部署
+> （旧1.2.103存 `win.xpl.bak-1.2.103` / `backup\pre_lr330_cifprf_1.2.104\`）。未实飞。
+>
+> **上一状态（1.2.103，LR330 移植 Phase 0+）**：在1.2.102基础上
+> 将 LR330 `flyby_bank.h` 原样纳入 `src\lr330`，原版 `flyby_bank_test` 以
+> `757lvnv_lr330_flyby_bank_tests` 编译通过（仍未接入win.xpl）。ctest **14/14**。
+> 版本 `1.2.103-…+lr330stage`，`win.xpl` 3,867,006 B，SHA256
+> `2E7B621B9A007B2901EC89C1CDF2D157245A97603B7E80F4D69520C11FFD4D45`，已部署
+> （旧1.2.102存 `win.xpl.bak-1.2.102` / `backup\pre_lr330_flyby_1.2.103\`）。未实飞。
+>
+> **上一状态（1.2.102，LR330 LNAV 移植 Phase 0）**：用户说
+> 「现在可以把LR那套LNAV全部移植了」。已从 `E:\LR330 NAV plus\cpp\src` 逐字节复制
+> `rf_advance.h`、`route_book_merge.h`、`route_reanchor.h`、`hold_logic.h` 到
+> `src\lr330\`（暂不接入 win.xpl），并新增 LR330 原版3套纯宿主测试：
+> `757lvnv_lr330_rf_advance_tests`、`..._route_book_merge_tests`、`..._route_reanchor_tests`。
+> ctest 现 **13/13** 通过，原有1052项全绿；这是迁移基础，不是完成全移植。
+> 版本 `1.2.102-…+cifpcoord+lr330stage`，`win.xpl` 3,867,006 B，SHA256
+> `79A6E8D95EBE2883B9369F458F8530A2AF36898C07C02C4278639459CFCEC3B0`，X-Plane退出后
+> 已部署（旧1.2.101存 `win.xpl.bak-1.2.101` 与 `backup\pre_lr330stage_1.2.102\`）。
+> 迁移计划/后续阶段见 `docs\LR330_LNAV_MIGRATION.md` 与 §8.0bb。**未实飞。**
+>
+> **上一状态（1.2.101）**：用户实飞1.2.100截图显示 `src=ROUTE`、RF弧
+> 不解析且状态 NAVDATA 仍为 `[FF757 STSFF]`。日志证实 `CIFP procedure build failed`，
+> RF 线出现错误圆心与 R2.7/sweep226.1 假弧。根因：1.2.100 新增 `nativeIndex_` 后忘记
+> `std::sort`，`indexLookupNative()` 却用 `lower_bound` 二分，未排序数组查错 ident
+> （LS016 等）坐标，RF 几何/ CIFP 程序一起失效。1.2.101 对 nativeIndex_ 按 ident
+> 排序（加文件乱序回归），并把状态窗/启动 cycle 候选首选 native CIFP
+> `Custom Data/cycle_info.txt` → default，标签 `[CIFP native]`/`[CIFP default]`；
+> 只有两者都没有才回退旧 GNS430 cycle 显示。全量 **1052项0失败**、ctest10/10。
+> `win.xpl` 3,867,006 B，SHA256
+> `E165A626D110E8F6F74EBE930431D2A37BA9B493E862B9A11719FB1BECF73348`；
+> X-Plane 已退出，已部署回读一致；旧1.2.100存 `win.xpl.bak-1.2.100` 与
+> `backup\pre_cifp_sort_1.2.101\`。**未实飞。** 详见 §8.0ba。用户同时说
+> 「现在可以把LR那套LNAV全部移植了」：这是后续的大移植任务，1.2.101 **尚未**更换
+> LNAV 控制/排序栈（只修 native index 与 CIFP cycle 显示）。
+>
+> **上一状态（1.2.100）**：用户又说「坐标解析干脆也用CIFP吧」。1.2.100 `+cifpcoord`
+> 增加 native 坐标路径：CIFP/RF 的 ident 解析只读 X-Plane native 时序配套的
+> `Custom Data/earth_fix.dat`（default fallback），不再取 GNS430 Waypoints.txt；
+> CIFP/程序机场参考优先读 native `Custom Data/earth_aptmeta.dat`。X-Plane CIFP `.dat`
+> 行只有 ident/半径/圆心等，没有 lat/lon，因此这里的“CIFP 坐标”只能是其原生配套 earth_fix，
+> 不是直接解析 CIFP 行。`NavDatabase::resolveNative` 独立 native 索引；`AnnotateRfArcs`
+> 与 CIFP procedure resolver 改用它；CDU 的 CIFP intercept pseudo 也用它。其余普通 CDU 航路
+> ident 仍走混合 index。已构建 **3,864,354 B**、SHA256
+> `BEE6CEFC3BDA07AE015AF7B7A2FC877C85FB1E8014C10406D88348BA047629BA`、
+> ctest10/10 **1051项0失败**；X-Plane 退出后已部署并回读 SHA 一致，旧1.2.99备份为
+> `win.xpl.bak-1.2.99`。**未实飞。** 详见 §8.0az。
+>
+> **上一状态（1.2.99）**：用户「RF回退1.2.95」后，1.2.98 实飞
+> 再次出现 LS608→LS610 短弧入口 bank 反向、提前卸载、`rerr` 升到 +0.56 NM（见 §8.0ay）。
+> 用户指示「RF数据全部用CIFP的」「使用LR330的项目逻辑重修复」。工作区、`build`、机模
+> 已升到 **`1.2.99-EXPERIMENT+…+rfseq+rftight+navpaths`**：从
+> `backup\pre_rfrollback_1.2.98` 恢复 LR330 派生的 `+rftight`（独立 RF 坡度闭环、
+> 0.18 NM RF 径向瞄准、8 s 预滚、active-RF 排序守卫；保留 FF757 慢滚转 trim/反坡限幅），
+> 同时保留 `+navpaths`。已 clean rebuild，**10/10、1048 项 0 失败**；
+> `win.xpl` **3,701,830 B**，SHA256
+> `33F5DD1D48543246047E4FBE1B7B6D9DC6B3172DF6AE8B05B293C9FFAA7B2147`。
+> X-Plane 19:xx 退出后已部署到机模并回读一致；旧 1.2.98 保存为 `win.xpl.bak-1.2.98`。
+> cfg 两个 RF key 已重新写回。**1.2.99 尚未实飞。**
 
 > **分支 `tolix-turn`（2026-12-02，未合并；第一版 06:2x、第二版 `+fdturn3` 21:2x 已实飞，第三版 `+latchfix` 21:41 部署、21:5x 实飞；第四版 `+turnhold` 22:08 已部署、未飞行）**：按 ToLiss A346 的转弯录像
 > （`2026-12-02 05-37-12.mp4`，ZSHC HC604→HC307，75° 左转，GS 265 kt）重做 fly-by 转弯律。
@@ -64,16 +222,16 @@
 
 | 对象 | 版本 / 值 | 校验 |
 | --- | --- | --- |
-| 发布包 | **`757LVNAVPlus-win-1.2.91.zip`**，1,093,960 B，16 项（含 `RELEASE_NOTES.md`） | zip sha `370A6C3D…ED1FB35`；包内 `win.xpl` = `A9BA445F…B816FF`（与 build/dist 一致）；根目录 `757LVNAVPlus/`、`64/win.xpl` 排第一，正斜杠路径；1.2.90 包也仍在根目录 |
-| 源码包 | `757LVNAVPlus-src-1.2.91.zip`，513,352 B，**63 项** | sha `B62D39D8…1655697`；含 `src/navdata_cycle.h` 在内的当前源码/测试/文档/工具，根目录 `757LVNAVPlus-src/`；归档内 HANDOFF 为该 zip 生成前的副本 |
-| 发布说明 | `RELEASE_NOTES.md`（中英双语 **1.2.79**，只写当前版本；包内副本的 Package/zip SHA 两行为占位） | 见 §12 |
-| 源码版本串 | 工作区 / build / 机模：`1.2.91-EXPERIMENT+…+alphafilter+tightleadbank`（12-11 18:1x 构建并部署，§8.0ap，**待实飞**；含 1.2.87–1.2.90）。`1.2.80 +arcpathlaw` 未飞即回退（§8.0ab，tag `archive/arcpathlaw-1.2.80`）；1.2.81/82 归档在 tag `archive/1.2.82-abandoned` | `src/version.h` |
-| `build/dist/64/win.xpl` | **`1.2.91-EXPERIMENT+…+alphafilter+tightleadbank`**，3,669,433 B（12-11 18:1x） | sha `A9BA445F…B816FF`；14 项导入（纯 UCRT + XPLM）、4/4 入口。发布包已重打 1.2.91（win sha `370A6C3D…ED1FB35`），包内 win.xpl 与本行一致 |
-| 机模 `win.xpl` | **`1.2.91-…+alphafilter+tightleadbank`**（12-11 18:1x 部署，`A9BA445F…B816FF`，与 build/dist 双向 MATCH，**待实飞**）；上一版 1.2.90 备份 `win.xpl.bak-1.2.90`（`692A4100…B03D794CF`，**回退本次用它**），1.2.86 备份 `win.xpl.bak-1.2.86`，1.2.79 回退备份 `win.xpl.bak-1.2.79`。回退链首项 `win.xpl.bak-1.2.79`（`BCC09098…`，1.2.79），其次 `win.xpl.bak-1.2.82`（`1FC23DB4…240FB`）、`win.xpl.bak-starfix`（`7A5F5471…3BB45B`，1.2.81）、`win.xpl.bak-vsfeed`（`BCC09098…`）。其余：`win.xpl.bak-leadintercept`（`84672255…`，1.2.78）、`win.xpl.bak-arcrudder`（`B9EE6DE1…`，1.2.77）、`win.xpl.bak-rollinlead`（`A6A8B848…`，1.2.75）、`win.xpl.bak-leadhold`（`E6851925…`，1.2.76）、`win.xpl.bak-ruddercoord`（`65025BC1…`，1.2.74）、`win.xpl.bak-turnleadbank`（`350E0A97…`，1.2.73）、`win.xpl.bak-turnholdident`（`453C7601…`，1.2.72）、`win.xpl.bak-synthturn`（`4F657724…`，1.2.71）、`win.xpl.bak-shortleg`（`67D151E8…`，1.2.70）、`win.xpl.bak-xnetlatch`（`FC46E21E…`，1.2.69）、`win.xpl.bak-xtknet68`（`57A428DD…`，1.2.68）、`win.xpl.bak-xtknet`（`756D08CC…`，1.2.66）、`win.xpl.bak-1.2.63`（`6538EA10…`） | 路径 `Aircraft/Laminar Research/Boeing757-Full/plugins/757LVNAVPlus/64/` |
+| 发布包 | **`757LVNAVPlus-win-1.2.91.zip`**，1,096,391 B，16 项（含 `RELEASE_NOTES.md`） | zip sha `BA14D768…ADFB7B7`（12-12 重打：12-11 版包内 README 仍是 1.2.69/1.2.79）；包内 README = `3B1CE3F8…01FFED`、`win.xpl` = `A9BA445F…B816FF`（12-11 构建）；根目录 `757LVNAVPlus/`、`64/win.xpl` 排第一，正斜杠路径；1.2.92 / 1.2.90 包也仍在根目录（1.2.92 = `47416A9A…C467B`，含 `+rffix`，作历史） |
+| 源码包 | `757LVNAVPlus-src-1.2.91.zip`，516,954 B，**63 项** | sha `A1B1C831…36C182`（12-12 生成、12-18 才替换成功，旧文件曾被子进程占用）：1.2.91 源码/测试/文档/工具，README = `3B1CE3F8…01FFED`，**不含** `rf_bank.h`；归档内 CHANGELOG/HANDOFF 为 12-12 副本 |
+| 发布说明 | `RELEASE_NOTES.md`（中英双语 **1.2.91**；包内副本的 Package/zip SHA 两行为占位） | 见 §12 |
+| 源码版本串 | 工作区 / build：`1.2.91-EXPERIMENT+…+tightleadbank`（12-18 重建，`+rffix` 按用户要求回退，§8.0ar；含 1.2.87–1.2.91）；**机模仍为 1.2.92**（§8.0aq，未重新部署）。`1.2.80 +arcpathlaw` 未飞即回退（§8.0ab，tag `archive/arcpathlaw-1.2.80`）；1.2.81/82 归档在 tag `archive/1.2.82-abandoned` | `src/version.h` |
+| `build/dist/64/win.xpl` | **`1.2.91-EXPERIMENT+…+tightleadbank`**，3,669,433 B（12-18 重建） | sha `3524EC6C7E6A5AB12147EC418E89C4859B74B49B6E4419B683759F58349F0090`（与 12-11 的 `A9BA445F…B816FF` 同大小，仅链接时间戳不同）；14 项导入（纯 UCRT + XPLM）、4/4 入口 |
+| 机模 `win.xpl` | **`1.2.92-…+tightleadbank+rffix`**（12-17 09:3x 部署，`582CB518…F710`；**12-18 代码已回退 1.2.91，机模未动**，要回 1.2.91 用 `win.xpl.bak-1.2.91`（`A9BA445F…B816FF`）或部署 12-18 重建的 `3524EC6C…9F0090`）；1.2.90 备份 `win.xpl.bak-1.2.90`（`692A4100…B03D794CF`），1.2.86 备份 `win.xpl.bak-1.2.86`，1.2.79 回退备份 `win.xpl.bak-1.2.79`。回退链首项 `win.xpl.bak-1.2.79`（`BCC09098…`，1.2.79），其次 `win.xpl.bak-1.2.82`（`1FC23DB4…240FB`）、`win.xpl.bak-starfix`（`7A5F5471…3BB45B`，1.2.81）、`win.xpl.bak-vsfeed`（`BCC09098…`）。其余：`win.xpl.bak-leadintercept`（`84672255…`，1.2.78）、`win.xpl.bak-arcrudder`（`B9EE6DE1…`，1.2.77）、`win.xpl.bak-rollinlead`（`A6A8B848…`，1.2.75）、`win.xpl.bak-leadhold`（`E6851925…`，1.2.76）、`win.xpl.bak-ruddercoord`（`65025BC1…`，1.2.74）、`win.xpl.bak-turnleadbank`（`350E0A97…`，1.2.73）、`win.xpl.bak-turnholdident`（`453C7601…`，1.2.72）、`win.xpl.bak-synthturn`（`4F657724…`，1.2.71）、`win.xpl.bak-shortleg`（`67D151E8…`，1.2.70）、`win.xpl.bak-xnetlatch`（`FC46E21E…`，1.2.69）、`win.xpl.bak-xtknet68`（`57A428DD…`，1.2.68）、`win.xpl.bak-xtknet`（`756D08CC…`，1.2.66）、`win.xpl.bak-1.2.63`（`6538EA10…`） | 路径 `Aircraft/Laminar Research/Boeing757-Full/plugins/757LVNAVPlus/64/` |
 | 依赖 | 14 项导入：KERNEL32 + 12×`api-ms-win-crt-*` + `XPLM_64.dll` | 无 `libstdc++`/`libgcc`；4/4 入口（Start/Enable/Disable/Stop）存在 |
-| 单元测试 | 分支：`683 / 48 / 37 / 25 / 27 / 12 / 58 / 45` = **935 项，0 失败**，`ctest` **8/8**（12-11 18:1x）；`master`：`367 / … / 33` = 542 | 8 个套件（`757lvnv_tests` 683、`757lvnv_cifp_tests` 37） |
+| 单元测试 | 分支：`683 / 48 / 37 / 25 / 27 / 12 / 58 / 45` = **935 项，0 失败**，`ctest` **8/8**（12-18 回退后复跑；`757lvnv_rf_bank_tests` 随 `+rffix` 一起移除）；`master`：`367 / … / 33` = 542 | 8 个套件（`757lvnv_tests` 683、`757lvnv_cifp_tests` 37） |
 
-机模目录共 **21 个文件**：当前 `win.xpl`（1.2.91）加 **20 个 `win.xpl.bak-*`**（本次新增 `bak-1.2.90`；12-04 18:02 换整包后旧链已清，见 §9），确认稳定后可清理。
+机模目录共 **22 个文件**：当前 `win.xpl`（1.2.92）加 **21 个 `win.xpl.bak-*`**（本次新增 `bak-1.2.91`；12-04 18:02 换整包后旧链已清，见 §9），确认稳定后可清理。
 
 ---
 
@@ -284,6 +442,734 @@ desired = radialNow + dir * (90 + clamp(atan2(radialErr, L), ±30°))
 - **构建/部署**：`1.2.83-EXPERIMENT+…+rolloutremain+arcdone+alphaaoa+vsint+vnavpseudo`，3,658,481 B，sha `E68404E4…D2C727`；X-Plane 未运行，已部署到机模（双向 sha MATCH、版本串确认、14 项导入纯 UCRT、4/4 入口），换下的 1.2.79 存 `win.xpl.bak-1.2.79`（`BCC09098…`）。实机 cfg 已有 `vnav_takeover_alpha_ff=1 / ki=4e-5 / i_max_deg=2`，无需手改。
 - **待飞检查点**：NJ105 进近不应再绕圈，`base` 在弧完成后应跟到新腿（不再长时间 244）；VNAV 下降 `vs` 应逐步贴近 `req`，`pathErr` 从三位数收到 ±100 ft，servo `aoa=` 在 1.5–3.5、`g=` 与 req 匹配、`i=` 在 ±0.3° 内；若 `(bias)` 出现说明 α 没读到。若 VNAV 仍出现 40000 ft 级剖面，检查是否是别的伪点/后段爬升约束，不要重放 A/B。
 
+### 8.0bf 12-25 晚 用户「打个发布包，版本定为 V1.3.0」→ 1.3.0 发布包（未部署 / 未上传 / 未实飞）
+
+**状态：已构建、已测试、已打包；未部署到机模、未上传 GitHub、未实飞。**
+
+- **版本串**：`src/version.h` 改为干净的 `1.3.0`（用户选择去掉 `-EXPERIMENT` 与标签链）。状态窗、日志启动行、About 均为 `v1.3.0`。
+- **配置默认值**：`src/config.h` 的 `lnavRfRadialLookaheadNm` 0.18 → **0.8**（用户选择；属配置默认值，未动 RF 律）。`tests/rf_entry_test.cpp` 默认值断言同步。
+- **测试对齐实机增益**：`tests/rf_bank_tests.cpp` 的 `kLookaheadNm` 0.18 → 0.8（§8.0be 根因 4：闭环模型写死 1.0/0.18，与实机增益不一致）。入口宿主模型（R6/375 kt、8 s 预滚）峰值 0.040 → **0.058 NM**、无预滚对照 0.059 → **0.083 NM**；断言 `≤0.05` 放宽为 `≤0.06`（用户选择「保持 0.8、断言放宽到实测值」），无预滚对照 `>0.05` 保留。
+- `lnav_bank_max_deg` 保持 **28**（用户选择「先靠前视增益解决」）。
+- **未动受保护块**：`src/guidance.cpp` RF 块、`src/rf_bank.h` 律、`src/plugin.cpp` RF 分支（本轮无需改）。
+- **文档同步**：`README.md`（中英两半）、`RELEASE_NOTES.md`（整篇重写为 1.3.0，只讲当前版本）、`CHANGELOG.md`（置顶 1.3.0 条目）、`docs/CONFIG.md`（RF 前视默认 0.8、宿主模型数字 0.058/0.083、`lnav_rf_enabled` 行）。
+- **验证**：`ctest` **17/17**、全量 **1030 项 0 失败**（guidance 683 / cdu 48 / cifp 45 / procedure 27 / procedure_route 27 / bank 12 / sequencing 64 / rudder 54 / rf_bank 70；`rf_entry_test` 与 7 个 lr330 目标打印 PASS）。`build/dist/64/win.xpl` 3,910,427 B，SHA256 `5FE0D265E6D4C78E02980F97571BAF0D3FB483FD77850A38F2D1CC6A7C9EA269`（二进制含 `1.3.0`、不含 `1.2.126`）。
+- **包**：`757LVNAVPlus-win-1.3.0.zip`、`757LVNAVPlus-src-1.3.0.zip`；校验见 `backup/757LVNAVPlus-1.3.0.sha256`。
+- **机模**：仍是 1.2.126 `+rfswing+rfentryidx+rfinsidefloor`（`95F19F2D…`），**1.3.0 未部署**；实机 cfg 的 `lnav_rf_radial_lookahead_nm` 已是 0.8（备份 `757LVNAVPlus.cfg.bak-rflookahead018`），与 1.3.0 代码默认一致。
+- **待实测**：同 §8.0be —— 复飞 ZULS EO28L，看 LS608 交点入口角差、弧中 `rerr` 是否收敛、入弧 `corr` 是否仍撞 ±30° 钳位。
+
+### 8.0be 12-25 晚 用户「进 LS608 时因进入角度问题偏差过大（要 ≤0.05）」→ 实机 cfg `lnav_rf_radial_lookahead_nm` 0.18 → 0.8（仅 cfg，未改代码）
+
+**状态：cfg 已改，等实飞验证；代码未动（用户选择「先只改实机 cfg 验证」）。** 读的是 18:22 那班实飞
+（`Output/757LVNAVPlus.log`，`1.2.126-…+rfswing+rfentryidx+rfinsidefloor`，1691 行）。
+
+**现象链**（leg3 = LS606→LS608 R2.70 右 130.1°，与 leg2 同圆心；leg4 = LS608→LS610 R5.70 左 18.4°）：
+- leg3 入弧 L1014：`rerr=-0.06`、坡度 14.3（标称 20.7）、`corr=-18.59` —— 0.06 NM 圆内误差被换成 **18.6° 航向修正**。
+- leg3 弧中：`bankCmd` 顶死 28（cfg `lnav_bank_max_deg=28`），实际坡度 28.4–29.4，`rerr` 仍 +0.05→+0.09；随后回摆 -0.08，
+  再冲到 +0.15（振荡而非收敛）。
+- leg3 末 21°（L1174–1212）：换向摆动 `rfp` 0.02→0.95 把 `bankCmd` 从 27.6 压到 **8.3**，而此时 `rerr=+0.12→+0.15`（圆外）。
+- **LS608 交点**：航迹 94.6° vs leg4 入口切线 108.3° → **入口角差 13.7°**。
+- leg4 入弧 L1275：`rerr=-0.17`、`corr=+30.15`（撞 ±30° 钳位）→ 需右转 43°，但反向权限只有 8°、圆内下限只给 -4.2 →
+  `rerr` 恶化到 -0.31；后续 leg5 -0.34、leg7 +0.43。
+
+**根因**：
+1. 径向捕获增益是 LR330 的 5.5 倍：LR330 `cpp/vendor/lvnv/guidance.cpp:1115` 用 `atan2(radialErr, 1.0)`；我们用 cfg 0.18
+   （`src/guidance.cpp:1270`）。同一 0.07 NM 误差 → 他们 4°、我们 21°；0.18 NM 下 |rerr|>0.104 NM 就顶到 ±30° 钳位
+   （正是 LS608 的工况），修正需求永远超出坡度上限 → 退化成开关控制 → 振荡。
+2. 换向摆动在飞机偏离弧线时仍把坡度拉走；LR330 **没有** RF↔RF 换向摆动/预滚。
+3. 余量问题：R2.706 NM @275–305 kt 需 22–26.6° 坡度，而 `src/guidance.cpp:1143` 用 **地速²** 计算（地面圆半径应按
+   **真空速²**，插件读了 IAS 但没读 TAS，逆风时标称被低估）；cfg 28° 只剩 1.4° 修正余量。
+4. 测试盲区：`tests/rf_bank_tests.cpp` 闭环模型写死 `atan2(errNm, 1.0)`，与实机 0.18 不一致——§8.0bd 报的闭环数字
+   不代表实机增益。
+
+**本轮动作**：实机 cfg `lnav_rf_radial_lookahead_nm` 0.18 → **0.8**（旧值备份 `757LVNAVPlus.cfg.bak-rflookahead018`）；
+`lnav_bank_max_deg` 保持 28（用户决定「先靠前视增益解决」）。**未改任何代码。** 0.8 NM 下 0.05/0.07/0.15 NM 误差对应
+3.6°/5.0°/10.6° 航向修正，±30° 钳位要到 0.46 NM 才触发。
+
+**待实测**：复飞 ZULS EO28L，确认 ① leg3 弧中 `rerr` 不再振荡（目标全程 |rerr| ≤ 0.05）；② LS608 交点入口角差（上次 13.7°）
+显著减小；③ leg4 入弧 `corr` 不再撞 ±30° 钳位。若改善但仍超 0.05，下一步按用户此前的备选方案改代码：前视按地速×滚转时间
+自适应、换向摆动加「在弧上才摆」门限、闭环模型对齐实机增益。
+### 8.0bd 12-25 晚 用户「读一下 HANDOFF 和日志，然后进行 RF 修复（严重提前转向）」→ 1.2.126 `+rfswing+rfentryidx+rfinsidefloor`
+
+**状态：已构建 / 已部署 / 未实飞。** 目标是修掉 12-25 16:58 实飞（ZULS RWY 28L，DEP28L DUM27，
+版本 `1.2.126-…+rfrollinlatch+rfauth+rfrevpre`）暴露的 RF 弧**严重提前转向**。改动前已就受保护块
+（`guidance.cpp` RF 块 / `plugin.cpp` / `rf_bank.h`）向用户报备并取得批准（用户可只批准部分）；
+验证方式「构建 + 全部测试 + 部署」。
+
+#### 诊断（`Output/757LVNAVPlus.log` 12-25 16:58，867 行）
+三条独立根因，叠加后表现为 leg2 入口提前 31°：
+
+1. **今早的换向预滚 `+rfrevpre` 窗口过大且旁路 RF 律**：窗口占弧 50%，在交点前把整个坡度摆动做完；
+   窗口内目标航向冻结在出口切线、径向捕获被丢（L730 离交点 0.7 NM 已反向，`rtc/rrc` 全 0）。
+2. **今早的 `+rfauth`（trim 上限 6→10、径向下限 14°/NM）在浅弧上把标称坡度整个抹零**：L679 入弧
+   `rerr=-0.12 tb=1/-10.4`；L692 `bankCmd=+0.7 tb=1/-11.0 rtc=+10.0 rrc=+1.7`（-11.0+10.0+1.7=+0.7，
+   标称被抹零并过零）；L723 弧已转 12.7° 而航迹只转约 5°。
+3. **`rfEntryWpt` 过期**：route dump `leg[1] first=0 last=1 entry=LS803(1)` —— `AnnotateRfArcs` 对已标注腿
+   `continue`，航路前段被裁后索引未刷新；lead-in 按 LS803→LS602 弦（`base=255.7`）而非真实入航向 269.2°
+   引导。L799 `src=ROUTE base=290.4 track=273.6 bank=+23.5 bankCmd=+28.0 rfp=0.88`（leg2 入口切线 242.5
+   → 提前 31°）。
+
+#### 改动
+- `src/rf_bank.h`：`RfBankTuning` 新增 `insideBankFloorFrac=0.35` / `insideFloorFullNm=0.15` /
+  `insideFloorFadeEndNm=0.35`；`RfBankTargetDeg` 在反向钳位之后加**带误差门限的圆内下限**——|rerr|≤0.15 NM
+  保持 35% 标称坡度（不许过零），0.15–0.35 NM 线性淡出，更大误差回到原 8° 反向上限。下限**只在门限带内
+  生效**（`floorFrac>0`）：无条件套用等于 `max(command,0)`，会把 gross 误差已钳到 -8° 的反向权限抹成 0，
+  坏入口永远收不回来（闭环 `reverse=0.000`、峰值 1.32 NM）。绝对下限（35% 不许过零）已被用户否决——
+  坏入口场景峰值圆内 1.70 NM / 终值 +0.094 NM。
+- `src/guidance.h`：新增 `double rfPreRollBlend = 0.0;`
+- `src/guidance.cpp`（受保护块内，已获批准）：lead-in 入口航点改为按 `rfEntryId` 从 `leg->lastWpt` 向下重新
+  解析；新增 `rfLeadChained` / `rfReversalFromPrev` / `rfReversalSwing` / `rfReversalPrevBank` /
+  `rfReversalNextBank` / `rfReversalLeadDeg`；换向窗口改为 `0.5*omegaRev*(reqBank+nextReq)/max(rollRateRev,0.5)`
+  且上限 `total*0.30`，换向时 `rolloutLead=0`、`freezeLead=rolloutLead`、发布 `rfPreRollBlend=0.5*swing`、
+  note 改 `(reversal swing)`；直航段起点条件加 `!rfLeadChained`（链式弧走入口切线）；lead-in 输出块新增
+  `rfReversalFromPrev` 分支（blend=1 发布摆动、抑制后继入口预滚）。
+- `src/plugin.cpp`：新增 `rfReversalSwing` 判定；入口预滚分支加 `!rfReversalSwing`；RF 分支 `return rfBank` 前
+  混合 `(1-blend)*rfBank + blend*rfPreRollBankDeg` 并加 FD lead limit；RF 分支后新增「已换腿」摆动分支
+  （blend=1 时直接用发布的摆动坡度）。
+- `src/version.h`：版本串追加 `+rfswing+rfentryidx+rfinsidefloor`（基号仍 1.2.126）。
+- 测试：`tests/rf_bank_tests.cpp` 的 `TestReverseBankIsCappedBothDirections` → `TestInsideCorrectionFloorIsBandLimited`
+  （0.12 NM 断言 35% 下限、0.25 NM 断言半淡出、gross 断言保留 8° 反向）；`TestLoggedRffixFrameNoLongerReversesHard`
+  改断言 `0.35*8.4`；闭环反向上限检查恢复 `<= 8.001`。`tests/rf_entry_test.cpp` 换向用例改半程/混合断言 +
+  新增「已换腿」块，新增 `TestLeadInIgnoresStaleEntryIndex`（leg b 补 `rfEntryWpt/rfEntryId/rfEntryLat/`
+  `rfEntryLon/rfEntryValid`）。
+
+#### 验证与部署
+- 构建通过（仅 pre-existing 的 `missing initializer for member 'lvnv::RouteLeg::rfEntryId'` 告警）；
+  `ctest` **17/17 全绿**（`rf_bank: 70 checks, 0 failures`）。
+- 闭环模型 `SimulateRf` 四场景全部在界内：坏入口 `R12/230kt e=-0.44 hdg+21.7°` `final=+0.0011
+  peak=0.7935 reverse=8.000`（界 0.05 / 1.00 / 8.001）——gross 误差下重新拿到 8° 反向权限把 0.44 NM 圆内误差
+  收回；`inside mid-arc R6/300kt` `final=-0.0745 peak=0.4154 reverse=0`；`short left arc R4.7/160kt`
+  `final=-0.0063 peak=0.3358 reverse=0`；正常切线入弧 `final=+0.0001 peak=0.0077`。RF 入口模型 pre-roll
+  `max=0.040 / peakXtk=0.007 / bankEntry=-13.6`（无预滚对照 0.059）。
+- 已部署：`Aircraft/Laminar Research/Boeing757-Full/plugins/757LVNAVPlus/64/win.xpl` 3,910,427 B，
+  SHA256 `95F19F2DA6BB3442E9C52AA2424A176D9DCE3F891514EDB0C5A82D1107ED0D75`（与 `build/dist/64/win.xpl`
+  双向一致）；X-Plane 部署时未运行；今早的 `+rfrollinlatch+rfauth+rfrevpre` 存 `win.xpl.bak-1.2.126-rfrevpre`
+  （3,905,819 B）。
+- 实机 cfg：本轮代码无需改动（下限/门限都是 `RfBankTuning` 编译期默认）；但 18:5x 按用户决定把
+  `lnav_rf_radial_lookahead_nm` 由 0.18 改为 **0.8**（验证 LS608 入弧偏差，旧值备份
+  `757LVNAVPlus.cfg.bak-rflookahead018`），见 §8.0be。
+
+#### 待实测
+复飞 ZULS EO28L（DEP28L DUM27），确认：① 入弧不再被弦向 lead-in 带偏（`base` 应接近真实入航向 269.2°，
+不再出现 255.7）；② 浅弧圆内误差只压浅坡度、不再过零（`bankCmd` 不再出现 `+0.7` 这类过零值）；③ 反向交点
+（LS602）处摆动只做前半程、出口切线 blend ≤0.5、不提前切出当前圆；④ 目标全弧 `|rerr| ≤ 0.05 NM`（§8.0bc）。
+若换向仍过早，回调窗口系数（当前 0.5 / 上限 0.30）或 blend 上限。
+### 8.0bc 12-24 晚 实飞 1.2.126：所有 |rerr| > 0.05 NM 的 RF 航段问题清单（用户「读下日志，把问题写HANDOFF」）
+
+**状态：未解决。** 用户目标是把 RF 弧径向偏差控制在约 **0.05 NM**；本轮读的是
+`Output/757LVNAVPlus.log` 2026-12-24 22:13:55 的 1.2.126 实飞（X-Plane PID 56944，
+log 共2150行，首次 RF direct roll ON 在第900行）。配置：`lnav_rf_direct_roll=1`、
+`lnav_bank_max_deg=28`、`lnav_bank_rate_deg_s=6`、`lnav_rf_radial_lookahead_nm=0.18`、
+`lnav_rf_roll_lead_sec=8`、`kRfCaptureTrimMaxDeg=6°`、direct P=0.140、roll-rate
+damping=0.035、servo limit=1.00、low-pass τ=0.08s。FF757 CDU/RouteSnapshot解析，
+无 LR330 fpln。
+
+按日志 `LNAV servo: src=RF ARC ... rerr=... active=...` 按 active leg 统计
+（rerr 正=圆外，负=圆内；max/avg 为绝对值，>0.05 的样本数）：
+
+| active leg | RF 弧（CIFP） | 样本 | rerr 范围（有符号） | max \|rerr\| | avg \|rerr\| | \|rerr\|>0.05 | 问题 |
+|---|---|---:|---|---:|---:|---:|---|
+| 1 | LS803→LS602 R4.70 L | 20 | −0.13..−0.09 | 0.13 | 0.122 | 20/20 | 全程稳定在圆内 0.09–0.13 NM；入弧/慢滚转没有把弧压回。 |
+| 2 | LS602→LS606 R2.70 R | 57 | −0.14..+0.06 | 0.14 | 0.072 | 30/57 | 弧内偏与弧外偏都出现，最大 0.14；中段/换向仍有明显偏差。 |
+| 3 | LS606→LS608 R2.70 R | 64 | −0.13..+0.10 | 0.13 | 0.071 | 43/64 | 尾段/交接时内外都偏到 0.13；不是单一稳态偏置。 |
+| 4 | LS608→LS610 R5.70 L | 13 | +0.12..+0.16 | 0.16 | 0.141 | 13/13 | 从左转改右转（下一弧）时整段一直偏外 0.12–0.16 NM。 |
+| 5 | LS610→LS612 R3.00 L | 35 | −0.15..+0.10 | 0.15 | 0.078 | 23/35 | 换向 + 出弧全程偏到 0.15；内偏最大 −0.15。 |
+| 6 | （无 RF ARC servo 样本；leg6 非 RF / 未记录） | 0 | — | — | — | — | 不能从本 log 评估。 |
+| 7 | LS819→LS821 R8.80 R | 49 | −0.06..+0.06 | 0.06 | 0.037 | 12/49 | 唯一接近目标的一条，但峰值仍略超 0.05（±0.06）。 |
+
+本 log 在 active=7 后结束，active 8+（如 LS821→IDBON、IDBON→LS835）本轮未记录；
+上一趟 1.2.124 的 log 曾记录 LS819→LS821 末段 `rerr≈−0.28`、切换 LS821→IDBON
+后 `rerr≈+0.35`（大角度换向：+16° 右 bank 来不及建立到 −17° 左 bank），这张
+截图就是该旧版飞行，不能用来说明 1.2.126 已修好。
+
+**direct roll 观察（1.2.126）**：`RF direct roll ON` 在本 log 出现3次（900/1024/1252行）；
+278个每秒样本中 **16个 |servo|≥0.99（顶满）**，最大 bank 目标/实际滞后 **15.1°**
+（第1037行 target=+25.5 actual=+10.4 servo=+1.000；第1510行 target=−18.9
+actual=−4.3 servo=−1.000）。换向建立仍会饱和，之后虽能到达目标，但“到位了还在
+过度转向”会造成圆内过冲（用户现场反馈，1.2.126 仍发生；不是圆心错）。
+
+**结论/下一步**：1.2.126 未达到 0.05 NM；上表 7 条 active case 中6条有 >0.05 偏差，
+其中 active1/4/5最差（max 0.13–0.16）。问题分为：①慢滚转换向建立（direct roll
+顶满、滞后10–15°）；②到位后的 roll-rate 阻尼/过冲（1.2.126 把 damping 0.008→0.035
+仍未消除）；③稳态/交接的小偏置（多弧 avg0.07–0.14）。圆心/CIFP 几何已由 native
+LS016等坐标验证不是主因。不要把这组统计说成通过；下轮需先复飞1.2.126确认，
+再针对换向预滚/roll控制阻尼做闭环调参，目标全弧 |rerr|≤0.05 NM。
+
+### 8.0bb 12-23 用户「现在可以把LR那套LNAV全部移植了」→ 1.2.102 阶段0
+
+按用户授权开始整栈迁移（目标见 `docs\LR330_LNAV_MIGRATION.md`）。本轮**只做可验证的
+基础移植，不改变飞行行为**：从只读参考 `E:\LR330 NAV plus\cpp\src` 复制
+`rf_advance.h`、`route_book_merge.h`、`route_reanchor.h`、`hold_logic.h` 到
+`src\lr330\`，保持 `a333` namespace；复制 LR330 的 `rf_advance_test.cpp`、
+`route_book_merge_test.cpp`、`route_reanchor_test.cpp` 为
+`tests\lr330_*_test.cpp`。CMake 新增3套宿主编译/测试，**不链接进 win.xpl**。
+
+- **已完成**：LR330 RF完成跨帧/ synthetic flyby busy 判定、路由书 merge/subset/
+  tail-stall/HLC丢失守卫、刷新后物理航点重锚（含同后继/课程/半径tie-break）的
+  原版逻辑现在在 FF757 仓库中可编译、可测试。ctest **13/13**；原有1052项无回归；
+  LR330三套新增测试全通过。未接入当前 `CduRouteReader`/guidance，生产行为仍与
+  1.2.101 相同。
+- **未完成/后续轮次**：FF757 route snapshot ↔ LR330 FplnBook/RouteTrack 适配层；
+  用这些核心替换 live route merge/reanchor/RF advance；DIR/HOLD/OFFSET；LR330
+  `rf_bank.h`/`flyby_bank.h` 与 FF757慢滚转限幅的参数化合并；最后移植
+  `lnav.cpp` state machine 与输出层。`docs\LR330_LNAV_MIGRATION.md` 列出了阶段、
+  源文件、风险和护栏。不可把阶段0当作“全部移植完成”。
+- **版本/部署**：`1.2.102-…+cifpcoord+lr330stage`，`win.xpl` 3,867,006 B，SHA256
+  `79A6E8D95EBE2883B9369F458F8530A2AF36898C07C02C4278639459CFCEC3B0`（与1.2.101
+  同大小，仅版本串/测试元数据变化）；X-Plane退出后已部署并回读一致。旧1.2.101
+  备份 `win.xpl.bak-1.2.101`、`backup\pre_lr330stage_1.2.102\`。改动前源码快照在
+  `backup\pre_cifp_sort_1.2.101`（1.2.100）与 `backup\pre_rf330_1.2.99`（1.2.98）。
+  包 `757LVNAVPlus-win-1.2.102.zip` / `757LVNAVPlus-src-1.2.102.zip`，校验
+  `backup\757LVNAVPlus-1.2.102.sha256`。**未实飞。**
+
+### 8.0ba 12-23 用户「RF弧不解析了（显示的导航数据改为插件读取的CIFP数据）」→ 1.2.101
+
+**1.2.100 实飞失败证据**（`Output/757LVNAVPlus.log` v1.2.100，06:40 快照）：
+line193 `CIFP procedure: CIFP procedure build failed`；route dump 的 RF 行变成
+`leg5 R2.70 turn+1 sweep226.1 entry=LS606 centre=29.35743/90.77692`（旧正确应是
+centre≈29.33203/90.80675、sweep≈130°），另有 R3.0 LS610→...等假圆心；状态窗
+`LNAV ACTIVE src=ROUTE`，ND显示的是原生FMS画出的弧而不是插件RF。启动line3仍
+`[FF757 STSFF]`，line4 `STSFF=1 GNS430=0 custom_earth_fix=1 CIFP=1`。
+
+**根因**：1.2.100 的 `NavDatabase::ensureNativeIndex()` 将 earth_fix 读入
+`nativeIndex_` 后没有排序，而 `indexLookupNative()` 用 `std::lower_bound`
+（二分要求按 ident 排序）。数组按文件纬度顺序，查找 LS016 等得到错误记录，
+圆心/入口/出口坐标错，RF sweep 变成226°、CIFP程序坐标构建也失败。
+**修法**：ensureNativeIndex 后按 `strcmp(id)` 排序；补一条 native earth_fix
+文件顺序非字母序时 `resolveNative(AAAT1)` 必须成功的断言（防回归）。
+这是纯查询索引 bug；RF/CIFP-only 数据源选择没错。
+
+**显示导航数据**：`LoadNavdataCycle()`候选改为 native CIFP 优先：
+`Custom Data/cycle_info.txt` → `Resources/default data/cycle_info.txt` →
+旧 FF757 STSFF → GNS430。标签前两者为 `[CIFP native]` / `[CIFP default]`，
+状态窗与启动行同时使用这个 source；只要 native CIFP cycle 文件存在，不再显示
+GNS430 的 AIRAC 作为“当前导航数据”。GNS430仍可作为普通CDU route ident回退，
+但不再显示成插件主数据源。
+
+**验证**：cifp tests 44→45，ctest10/10，全量 **1052项0失败**。构建
+`win.xpl` 3,867,006 B，SHA256
+`E165A626D110E8F6F74EBE930431D2A37BA9B493E862B9A11719FB1BECF73348`。
+X-Plane已退出后部署并回读一致；旧1.2.100备份 `win.xpl.bak-1.2.100` 与
+`backup\pre_cifp_sort_1.2.101\installed_1.2.100_win.xpl`。发布包
+`757LVNAVPlus-win-1.2.101.zip` / `757LVNAVPlus-src-1.2.101.zip`，校验
+`backup\757LVNAVPlus-1.2.101.sha256`。**状态：已部署、未实飞。**
+
+### 8.0az 12-22 用户「坐标解析干脆也用CIFP吧」→ 1.2.100 `+cifpcoord`
+
+用户指出 RF 几何已用 CIFP 后，坐标解析也应使用 CIFP。实测 X-Plane
+`Custom Data/CIFP/*.dat` 行只有 ident、半径、圆心 ident 等，**没有 lat/lon**
+（只有末尾 `RWY:` 行有跑道坐标）。因此直接“从 CIFP 行取坐标”不可行；正确做法是用
+X-Plane CIFP 的原生配套坐标库 `earth_fix.dat` / `earth_aptmeta.dat`，而不是 GNS430
+Waypoints/Airports。1.2.100 按此实现：
+
+- `NavDatabase::resolveNative()`：独立只读 `Custom Data/earth_fix.dat`（无则
+  `Resources/default data/earth_fix.dat`）的索引/cache；不与 GNS430 Waypoints
+  混合。修改 `addEarthFixRows(path,dest)` 可写入独立 nativeIndex_。
+- `AnnotateRfArcs()`（RF 圆心/入口坐标）、`procedure_parser` 的 CIFP 程序点解析、
+  `cdu_reader` 的 CIFP intercept 伪点解析都改用 `resolveNative`。
+- `CifpDatabase::loadAirports` 与 `CifpProcedureDatabase::nearestAirport/airportLatLon`
+  先用 `nav_paths.h::LoadNativeAirports` 解析 `earth_aptmeta.dat`；没有 native
+  aptmeta 才回退原 GNS430 Airports.txt。CIFP 程序的机场参考坐标也不再依赖 GNS430。
+- GNS430 路径/navpaths 支持保留给普通 CDU route ident；RF 的几何与坐标链均只依赖
+  CIFP/native 配套。
+- 测试：cifp 42→44（GNS Waypoints 与 native earth_fix 同名点，resolveNative 必须
+  取 native 坐标且不能解析 GNS-only 点）；procedure 26→27（native earth_aptmeta
+  优先于 GNS Airports）；全量 **1051 项0失败**、ctest10/10。宿主测试不代表实际
+  CIFP 坐标全机场覆盖，CIFP 行本身无坐标是 X-Plane native 格式事实。
+- 构建 `win.xpl` 3,864,354 B，SHA256
+  `BEE6CEFC3BDA07AE015AF7B7A2FC877C85FB1E8014C10406D88348BA047629BA`。
+  X-Plane 退出后已部署并回读一致；旧1.2.99存 `win.xpl.bak-1.2.99` 与
+  `backup\pre_cifpcoord_1.2.100\installed_1.2.99_win.xpl`。未实飞。
+  包 `757LVNAVPlus-win-1.2.100.zip` / `757LVNAVPlus-src-1.2.100.zip`，校验
+  `backup\757LVNAVPlus-1.2.100.sha256`。
+
+### 8.0ay 12-22 用户「然后使用LR330的项目逻辑重修复」→ 1.2.99（恢复 `+rftight`，保留 `+navpaths`）
+
+**触发**：1.2.98（RF=1.2.95，保留 navpaths）22:01 飞行日志（本机
+`Output/757LVNAVPlus.log`，运行中快照）和用户截图显示：LS608→LS610 R5.7 左18.4°
+的短 RF 弧进入时 `bank=+9.5°`（上一右转弧残留），到 arc≈9.5° 才滚到左坡；
+在 arc 末段转成 `src=ROUTE rfx=1` 后 `bankCmd` 仅 −1～−3°，`rerr` 从 −0.19 涨到
++0.56 NM（line1134–1141）。随后 CIFP `DM01D 10R` 合并重排活动航路到 LXA，飞机以
++24° 右坡追 LS610→LXA，截图处 `TRK102`、`xtk≈−1.2～−1.4 NM`，
+line1150 `NAV UNABLE RNP: ANP 2.07 nm exceeds RNP 2.00 nm`。启动日志确认：
+`v1.2.98`、`navdata: [FF757 STSFF]`、`navdata paths: STSFF=1 GNS430=0 custom_earth_fix=1 CIFP=1`；
+RF 几何确实来自 CIFP（`CIFP RF legs: leg1 LS608->LS610 R5.70 L 18`），不是 GNS430 Proc。
+
+**处理**：
+
+- 用户先要求回退到 1.2.95，1.2.98 已完整执行；该回退同时撤掉了 1.2.96 `+rftight`
+  的入口预滚与排序保护（§8.0ax），所以旧偏差再现。
+- 用户随后明确「RF数据全部用CIFP的」→ 复核当前生产代码所有 `rfArc=true` 都由
+  CIFP 解析/标注（`AnnotateRfArcs`、CifpProcedureDatabase）；旧 `ffArcsForAirport`
+  GNS430 Proc reader 无调用。GNS430/earth_fix 仅用于把 CIFP 的 ident 变成坐标。
+- 用户最终指示「使用LR330的项目逻辑重修复」。1.2.99 从
+  `backup\pre_rfrollback_1.2.98\src`（即 1.2.97/1.2.96 的 `+rftight` 代码）恢复：
+  `guidance.cpp/h`、`config.cpp/h`、`cdu_reader.cpp`、`sequencing.h`、`plugin.cpp`
+  及对应 4 个 RF 测试（`guidance_tests`、`rf_entry_test`、`rf_bank_tests`、
+  `sequencing_tests`）。它就是基于 LR330 RF 状态机移植给 FF757 的版本：LR330 的独立
+  RF 坡度闭环（旋转目标径向捕获、圆内全增益/圆外径向修正思想）、物理弧身份 exit bridge、
+  RF 入口前馈/滚转提前量、活动 RF 当前腿 guard；FF757 因滚转慢，仍保留有界
+  trim/防反坡限幅（这些在1.2.92直接照抄LR330后实飞出现 S-turn 的适配，见 rf_bank.h
+  头注释）。未改 `rf_bank.h` 的 FF757 适配算法，也没有引入 GNS430 Proc RF 数据。
+- 1.2.97/1.2.99 的 `navpaths`（`Custom Data/GNS430/navdata` fallback、Custom Data/
+  earth_fix 优先、CIFP/程序机场回退、启动 paths 日志）全部保留。版本串
+  `1.2.99-…+rfseq+rftight+navpaths`。
+- 机模 cfg 恢复 `lnav_rf_radial_lookahead_nm=0.18`、`lnav_rf_roll_lead_sec=8`。
+
+**验证/部署**：
+
+- 恢复后原备份 mtime 旧，必须 `cmake --build build --clean-first -j 4`；全量
+  **1048 项 0 失败**、`ctest 10/10`：guidance 683、bank 12、procedure 26、
+  procedure_route 27、cdu 48、cifp 42、sequencing 64、rudder 54、rf_entry 25、
+  rf_bank 67。宿主模型（rf_bank_tests）：R6/375kt 入口有预滚最大0.040 NM、无预滚
+  0.059；预滚入口前横偏0.007。该模型仅覆盖 clean entry，不能保证截图中链式反向弧
+  实飞 RNP0.05；下趟看 `rerr` 峰值、`rfp` 预滚权重、`rfx` 出现时机。
+- 构建 `win.xpl` **3,701,830 B**，SHA256
+  `33F5DD1D48543246047E4FBE1B7B6D9DC6B3172DF6AE8B05B293C9FFAA7B2147`；X-Plane 退出后
+  已部署，机模回读 SHA 一致；旧 1.2.98 备份为 `win.xpl.bak-1.2.98`，1.2.99 改动前源码在
+  `backup\pre_rf330_1.2.99\`。发布包 `757LVNAVPlus-win-1.2.99.zip` /
+  `757LVNAVPlus-src-1.2.99.zip`，校验 `backup\757LVNAVPlus-1.2.99.sha256`。
+- **状态：已构建、已打包、已部署、未实飞。**
+
+### 8.0ax 12-22 用户「RF回退1.2.95」→ 1.2.98（RF=1.2.95，保留 `+navpaths`）
+
+**用户要求**：把 RF 回退到 1.2.95。没有撤回 1.2.97 的导航数据路径修复；它在
+1.2.96 之前的 1.2.95 基线上是独立改动，保留。
+
+**执行**：
+
+- 以下文件从 `backup\pre_rftight_1.2.96\src\`（1.2.95 原样备份）拷回：
+  `guidance.cpp`、`guidance.h`、`config.cpp`、`config.h`、`cdu_reader.cpp`、
+  `sequencing.h`、`plugin.cpp`。
+- 以下测试从同备份 `tests\` 拷回：`guidance_tests.cpp`、`rf_entry_test.cpp`、
+  `rf_bank_tests.cpp`、`sequencing_tests.cpp`。即 1.2.96 的全部 `+rftight`
+  代码/测试移除：0.18 NM RF radial look-ahead、8 s RF pre-roll / `rfp`、
+  `ActiveFixReached` 当前 RF 守卫、几何 fallback 的 RF 夹门、两个 cfg key
+  `lnav_rf_radial_lookahead_nm` / `lnav_rf_roll_lead_sec`。1.2.95 的
+  `+rfseq`、`+rfbank`、`+rudauth` 保留。
+- `plugin.cpp` 拷回 1.2.95 后只重新加上 `navpaths` 三处：`nav_paths.h` include、
+  循环候选 `Custom Data/GNS430/navdata/cycle_info.txt`、启动 `navdata paths:` 诊断。
+  其余 1.2.97 的 `nav_paths.h` / `nav_database.cpp` / `cifp_parser.cpp` /
+  `procedure_parser.cpp` 不动，继续有效。
+- **注意构建缓存**：Copy-Item 保留备份文件旧 mtime，第一次增量 build 只重编
+  plugin.cpp，测试仍是 1.2.96 对象（显示 64/67 项）；已判定无效并执行
+  `cmake --build build --clean-first -j 4`。最终 clean build 为 1.2.95 基线：
+  rf_entry 9、rf_bank 62、sequencing 62、guidance 683。
+- 版本：`1.2.98-EXPERIMENT+…+rfentry+rfbank+rudauth+rfseq+navpaths`
+  （没有 `+rftight`）。`plugin.cpp` 已是 1.2.95，1.2.96 新增的 `rfp` 字段不再输出。
+- X-Plane 退出后已把 cfg 中旧版写的两条过期键 `lnav_rf_roll_lead_sec` /
+  `lnav_rf_radial_lookahead_nm` 删除并回读（0 条）；修改前 cfg 备份在
+  `backup\pre_rfrollback_1.2.98\757LVNAVPlus.cfg.after_1.2.96_flight`。
+
+**验证**：`ctest` **10/10**、全量 **1025 项 0 失败**
+（683/12/26/27/48/42/62/54/9/62）。相对 1.2.95 的 1019 仅新增 `navpaths` 的
+6 项（cifp 42、procedure 26）；所有 RF 测试回到 1.2.95。构建
+`win.xpl` **3,698,025 B**，SHA256
+`5D8512D559D238ACD4A04B3BCBACEC9D7A139C3B291344E06BDEAF0176C26D65`。
+18:1x 构建时 X-Plane PID 60200 仍运行；18:2x 该进程退出后，已把 `build\dist\64\win.xpl`
+部署到机模并回读 **SHA 一致**（`5D8512D559D238ACD4A04B3BCBACEC9D7A139C3B291344E06BDEAF0176C26D65`）。
+旧 1.2.96 已存机模 `win.xpl.bak-1.2.96` 和
+`backup\pre_rfrollback_1.2.98\installed_1.2.96_win.xpl`。
+1.2.97（`3,701,830 B` / `7D643E75…`）从未部署，已被 1.2.98 取代。
+改动前 1.2.97 源码备份 `backup\pre_rfrollback_1.2.98\`；回退源
+`backup\pre_rftight_1.2.96\`。发布包 `757LVNAVPlus-win-1.2.98.zip` /
+`757LVNAVPlus-src-1.2.98.zip`，校验 `backup\757LVNAVPlus-1.2.98.sha256`。
+**状态：已构建、已打包、已部署、未实飞。**
+
+### 8.0aw 12-22 用户「插件似乎无法读取自定义NAIP数据（GNS430 和 CIFP）」「路径补上」→ 1.2.97 `+navpaths`
+
+**证据边界**：用户提供的 `C:\Users\GongQ\Downloads\757LVNAVPlus.log`
+（148,465 B，1,328 行，v1.2.90）**不是本机那次飞行的日志**；不要把本机
+`Custom Data` 的目录当作现场证据。用户随后贴图确认其 GNS430 位于
+`X-Plane 12 > Custom Data > GNS430 > navdata`。
+
+**日志能说明的**：
+
+- line 1：`v1.2.90-EXPERIMENT+…`（旧版；本机工作区已到 1.2.97）。
+- line 3：`navdata: AIRAC 2612 (...) [Custom Data]`。插件先试
+  `Custom Data/STSFF/navdata/cycle_info.txt` 并标 `[FF757 STSFF]`，只有该文件缺失或
+  解析不出 cycle 才退到 native `Custom Data`。所以这份日志的 GNS430 主数据源没有被
+  插件选中（不是本机误判）。
+- line 209：`CIFP procedure: no CIFP departure match`。CIFP 文件是否在
+  `Custom Data/CIFP` 打开过要另外查；但 CIFP 程序建路需要 GNS430 的
+  `Airports.txt` 提供机场参考坐标，缺这个会直接导致 no match。
+
+**代码实查（1.2.96）**：
+
+- `nav_database.cpp::ensureIndex()` 只 hardcode `Custom Data/STSFF/navdata/`
+  的 Waypoints/Navaids/Airports；`Custom Data/GNS430/navdata/` 完全不读。
+- 同一函数只读 `Resources/default data/earth_fix.dat`，**没有读文档承诺的
+  `Custom Data/earth_fix.dat`**，自定义 native 的计算点/航路点不进入索引。
+- `cifp_parser.cpp::loadAirports()` / `procedure_parser.cpp::nearestAirport()`
+  / `airportLatLon()` 也只读 `Custom Data/STSFF/navdata/Airports.txt`。即使
+  CIFP 文件找到了，没有 Airports 就不能定位机场/匹配出发程序。
+- `plugin.cpp::LoadNavdataCycle()` 候选只有 STSFF、Custom Data、default；没有
+  `GNS430/navdata`。所以用标准 GNS430 解包位置时会显示 `[Custom Data]`。
+
+**1.2.97 改法**：
+
+1. 新 `src/nav_paths.h`：`Gns430NavdataRoots()` 返回
+   `Custom Data/STSFF/navdata/`（FF757 优先）→ `Custom Data/GNS430/navdata/`
+   （标准 GNS430 peer fallback）；`EarthFixCandidates()` 返回
+   `Custom Data/earth_fix.dat` → `Resources/default data/earth_fix.dat`。
+   所有路径统一补 `/`，不混合两个 cycle 的文件夹（选中第一个完整
+   Waypoints/Navaids/Airports 根整组读）。
+2. `NavDatabase::ensureIndex()`：整组读首选 GNS430 根的三个文本；earth_fix 用
+   **custom 优先、default 兜底**；`resolve()` 的 probe 不再因 STSFF
+   Waypoints.txt 缺失就在首次查询直接 return false（有 GNS430 或 custom
+   earth_fix 即可解析）。
+3. `CifpDatabase::loadAirports()`、`CifpProcedureDatabase::nearestAirport()`
+   与 `airportLatLon()`：Airports.txt 按 STSFF → GNS430 顺序找第一个存在的文件。
+   （只改路径加载，未改 RF 几何/坡道/排序规则；RF 保护注释未动。）
+4. `LoadNavdataCycle()` 增加 `Custom Data/GNS430/navdata/cycle_info.txt`，标签
+   `[GNS430]`。启动新增一行诊断：
+   `navdata paths: STSFF=%d GNS430=%d custom_earth_fix=%d CIFP=%d`，以后贴日志能直接
+   看四个来源有没有被看到。
+5. 版本串尾部 `+navpaths`。
+
+**测试**（旧 1042 项基础加 6 项 = **1048**）：
+
+- `cifp_tests` 37→**42**：在临时根只建 `Custom Data/GNS430/navdata/` 的
+  Waypoints/Navaids/Airports，校验三类点都能 resolve；只建
+  `Custom Data/earth_fix.dat`（同时不存在 default earth_fix）能 resolve `GEFX1`；
+  `CifpDatabase::nearestAirportIcao` 从 GNS430 Airports.txt 返回 `ZGNS`。
+- `procedure_tests` 25→**26**：`CifpProcedureDatabase::nearestAirport` 在只存在
+  GNS430 Airports.txt 的临时根能找 `ZGNS`（识别 GNS430 路径）。
+- `ctest` **10/10**，全量 **1048 项 0 失败**
+  （683/12/26/27/48/42/64/54/25/67）。宿主测试，不代替实际 X-Plane 中的 CIFP 程序解析。
+
+**构建/部署**：`build/dist/64/win.xpl` **3,701,830 B**，SHA256
+`7D643E752932983CEE147C9EF0FAF2049069F612E87B546603415718BBD91F0D`；14 项导入。
+构建、打包时（18:0x–18:1x）**X-Plane 正在运行**，所以**未部署**；机模仍是 1.2.96
+`B65EA560…1D443`。X-Plane 完全退出后把 `build/dist/64/win.xpl` 覆盖到机模
+`Aircraft\Laminar Research\Boeing757-Full\plugins\757LVNAVPlus\64\win.xpl`，
+先存旧版为 `win.xpl.bak-1.2.96`；1.2.96 原样备份在
+`backup\pre_navpaths_1.2.97\installed_1.2.96_win.xpl`。
+包名 `757LVNAVPlus-win-1.2.97.zip` / `757LVNAVPlus-src-1.2.97.zip`。
+**状态：已构建、已打包、未部署、未实飞。**
+
+**下一趟看日志**：启动应有版本 `+navpaths`，且 `navdata paths: STSFF=… GNS430=1 … CIFP=1`；
+若只有 GNS430 数据，cycle 来源应是 `[GNS430]` 而非 `[Custom Data]`。如果仍
+`no CIFP departure match`，再查那台机器的 `Custom Data/CIFP/<Z***>.dat` 是否存在、
+以及 CDU 输入的程序名/跑道过渡是否与 CIFP 行一致；这次先修的是路径层，不替用户改导航文件。
+
+### 8.0av 12-22 用户「610和614之间的弧偏差严重」「是不是误差限制太宽？（RNP要0.05以内）」→ 1.2.96 `+rftight`
+
+**实飞证据**：1.2.95 飞行日志快照
+`analysis\rf_containment_20261222\flight_1.2.95_ls610_ls614.log`（237,841 B，1,664 行；
+`Output\757LVNAVPlus.log` 17:49:43 退出后保存）。该航路 CIFP：leg4 LS608→LS610
+R5.70 **左**18.4°；leg5 LS610→LS614 R6.00 **左**90.3°；leg6 LS614→LS819 R14.10 **右**24.4°。
+
+- **不是“允许误差太宽/指令给得不够”，而是指令已经顶满 25° 仍追不上**：
+  leg5 首条 RF（line 1265）`arc=0.0/90.3 rerr=-0.14`，`bank=-1.4°`、计划 bank `-15.7°`；
+  到 arc≈9° 时 `bankCmd` 已钉在 **-25.0°**（bank 限制，不是 RF trim 的 ±10°/径向 ±6° 小限幅），
+  但飞机慢滚转，直到 arc≈18° bank 才到 -25°；`rerr` 持续涨到 **+0.48 NM**（line 1322，arc≈37°），
+  arc 已飞近一半才回到 +0.2 附近。截图的 `TRK 040` 就在这段外偏里。因此只改控制误差小限幅
+  （rtc/rrc）不会增加权限；真正缺的是入口前的滚转提前与排序保护。
+- **根因①：活动 RF 弧被提前放掉**。line 1202 仍是 `RF ARC active=4 leg=4 arc=13.2/18.4`；
+  line 1203 直接变成 `LNAV authority source=ROUTE wpt=LS614 leg=5`，没有任何 `CDU active
+  from page`/`CDU active sync`/`stall escape` 日志。无日志的变更路径是
+  `CduRouteReader::advanceActiveIfNeeded()` 的**几何 fallback**（`airnavUsable=false` 时）：
+  它用 `cur→nxt` 的直线弦投影判过点（`cdu_reader.cpp` 原 976–1008 行），对 RF 弧是无效几何，
+  于是把上一弧从 arc13.2/18.4 直接推进到下一 leg，跳过最后 5.2°。同时，1.2.95 刚加的
+  `ActiveFixReached`“下一条是 RF 就放行”规则没有排除**当前腿本身也是 RF** 的情形，
+  使当前 RF 弧自身也可能被“下一条是 RF”规则提前放行（由 `ClampAdvancePastRfArcs` 拦住一部分，但特殊门不该开）。
+- **根因②：没有 RF 入口预滚（pre-roll）**。leg4 进入时（line 1181，arc=0/18.4）
+  飞机 `bank=+10.1°`，计划左 bank=-14.3°——上一右弧的坡度还没卸/反转。leg4 因此一直在圆内
+  (`rerr -0.16…-0.22`)；leg5 入口 bank=-1.4° 同样没有建立。下一段反向弧 LS614→LS819
+  在 line 1473 也是 `rerr=+0.19 bank=-3.3°`（仍左坡）进入。FF757 慢滚转 + 连续反向 RF 弧，
+  等过了入口才起坡度就必然外偏/内切。
+- **关于 RNP 0.05（回答用户的问题）**：现有自动 RNP 告警档是 2.0/1.0/0.3 NM，RF 捕获门是
+  入口前 |rerr|≤1.5 NM / 已跟踪 3.0 NM，确实远宽于 0.05 NM；但它们是**捕获/告警门**，
+  不是允许偏航预算。0.05 NM 下旧固定 `atan2(rerr, 1.0 NM)` 只让目标转 2.9°，控制环对
+  RNP 量级误差反应太软；直接把这些门收到 0.05 只会在正常滚入时丢弧退出。若要以 0.05 告警，
+  在 cfg 设 `rnp_nm=0.05` 即可（只影响 RNP/ANP 监测与状态窗，不改控制；本版未替用户改全局档）。
+
+**1.2.96 改法（`+rftight`）**：
+
+1. `ActiveFixReached` 的 RF 入口提前释放只在**当前腿不是 RF** 时生效（`!isRf`）；当前腿为 RF
+   时仍由原来的 `isRf && WaypointBehind` 等到出口径向才释放。
+2. `advanceActiveIfNeeded()` 的几何 fallback 在弦投影前先调用 `ClampAdvancePastRfArcs`：
+   当前活动 RF 弧未到出口径向即 `break`，Airnav 暂不可用时也不能从圆上跳走。
+3. **RF 径向瞄准距离 1.0 → 0.18 NM**（新 cfg `lnav_rf_radial_lookahead_nm=0.18`；clamp 0.05–2.0）。
+   0.05 NM 误差转眼目标约 15.5°（旧 2.9°）；仍走既有 ±10° trim、径向 8/8/6（rg/rg/max）、
+   8° 防反坡、25° bank 上限，不改这些安全帽。
+4. **RF 入口预滚 8 s 弧长**（新 cfg `lnav_rf_roll_lead_sec=8`；0 关闭）。仅当前活动腿是 RF 且
+   处于 `rfLeadIn` 时：guidance 算 `leadDeg=clamp(omega×8,0,total/2)`，在 `swept≥-leadDeg` 内
+   输出 `rfPreRollValid/rfPreRollBankDeg=sign*reqBank/rfPreRollWeight=clamp((swept+leadDeg)/leadDeg,0,1)`；
+   plugin 在 `ComputeBankTarget` 用 FF757 已有的 `FdTurnLeadBankDeg`（同向已建坡度保持 +
+   同向截获误差≤6°）+ `FdTurnLeadLimitDeg`（FD 杆最多领先实际坡度 `lnav_turn_fd_max_lead_deg`）
+   给指令，随后按原 RF 状态重置径向记忆。普通 flyby 完全不走此分支。
+5. 日志 `LNAV servo` 追加 `rfp=%.2f`（预滚权重，其余为 0），不改 `rfu/rtc/rrc/rfx` 含义；
+   `lnav_rf_roll_lead_sec=0` 可回退到无预滚。
+6. 机模 cfg 已写入并回读：`lnav_rf_radial_lookahead_nm=0.18`、`lnav_rf_roll_lead_sec=8`；
+   1.2.95 的 RUD 三增益与总限幅/其他 cfg 保留。该趟 1.2.95 日志 line 1080/1083/1086/1089/1092
+   已见到 `RUDDER ... out=+0.250`，RUD 权限使用得到实飞佐证。
+
+**验证（宿主，不代替实飞 RNP 认证）**：
+
+- `rf_entry_test` 9 → **25 项**：新增默认 cfg `0.18/8.0`、lead-in 外无预滚、0.60 NM 前
+  `rfPreRollValid` 且权重 0.2–0.8、入口前权重高、入口后转 `RF ARC` 并清预滚、关闭开关不预滚；
+  旧的 RF 入口 target 容差由2°放宽到8°（因为0.18 lookahead 会把坐标舍入的径向误差放大成
+  几度目标修正，这是本版有意收紧径向增益的结果）。
+- `rf_bank_test` 62 → **67 项**：新增二维持机模型（R6/375kt/左90.3°，入口前15°直飞、真实
+  `FdTurnLead*` + `RfBankTargetDeg`、FF757 FD 3°/s、AP 0.2/s、1s 延迟）：
+  **有8s预滚最大路径偏差 0.040 NM、入口前横偏0.007 NM、入口 bank −13.6°**；无预滚对照
+  最大0.059 NM。断言有预滚≤0.05、入口前横偏≤0.02、入口有左坡；无预滚>0.05（证明预滚有效）。
+- `sequencing_test` 62 → **64 项**：当前 RF 弧未到出口时 `ClampAdvancePastRfArcs` 不放行；
+  “下一条也是 RF”不能提前释放当前 RF（`!ActiveFixReached`）。
+- 全量 **1042 项 0 失败**（683/12/25/27/48/37/64/54/25/67），`ctest` **10/10**。
+
+**构建/部署**：最终 `build/dist/64/win.xpl` **3,681,254 B**，SHA256
+`B65EA5609B414FB6CFB7AEC2C1BB4D61C9D128E2BA3BCFCC55EACAD00171D443`；14 项导入
+（KERNEL32 + 12 UCRT api-set + XPLM_64.dll），导出的 5 个 XPLM 入口为
+Start/Stop/Enable/Disable/ReceiveMessage。
+X-Plane 退出后，旧 1.2.95（`0131C506…A3`）已备份到
+`backup\pre_rftight_1.2.96\installed_1.2.95_win.xpl` 和机模 `win.xpl.bak-1.2.95`；
+改前源码/cfg 也在 `backup\pre_rftight_1.2.96\`；写入后机模与构建 SHA 一致。发布包：
+`757LVNAVPlus-win-1.2.96.zip`、`757LVNAVPlus-src-1.2.96.zip`，校验见
+`backup\757LVNAVPlus-1.2.96.sha256`。**状态：已部署，未实飞验证。**
+
+**下一趟重点检查**：
+
+1. 启动行 `v1.2.96-EXPERIMENT+...rudauth+rfseq+rftight starting`；cfg 应有上述两个新键。
+2. LS608→LS610 弧：活动 leg 必须飞到 `arc≈>=13.3` 且只有到出口径向/`rfx=1`/CDU真实换腿才离开；
+   不应再出现 line1203 那种 `arc=13.2/18.4 → ROUTE wpt=LS614` 的无日志早跳。
+3. 进入 RF 前 lead-in：`src=ROUTE` 时看 `rfp` 从 0 渐升到约 0.7–0.8，`rfu=1`，`bankCmd`
+   开始向弧的方向压坡度；入口后 `src=RF ARC`、`rfp=0`、`bank` 已有相当坡度（R6/375kt 模型约
+   −13°），不应再在 arc0 还是 −1.4°。
+4. LS610→LS614：`rerr` 峰值应从旧 **+0.48 NM** 显著收进 0.05 NM 量级（模型0.040；实飞未证）；
+   `bankCmd` 不应长时间钉 −25° 同时 `rerr` 单调外胀。leg5 内不允许提前变 `ROUTE` 跳到 LS614。
+5. 反向链：LS608→LS610 入口 bank 应为左坡；LS614→LS819 入口不应仍是左坡 + rerr +0.19。
+   若仍偏差，先看 `rfp/bank/bankCmd/fd/arc/rfu` 和是否提前换 leg，不要先改回 `rrc` 小限幅。
+6. RNP 0.05 监测：若进近按 RNP0.05 飞，可先把 cfg `rnp_nm=0.05` 仅作告警验证；它是数字
+   模拟增强层的宿主测试目标，不宣称认证 RNP。
+
+### 8.0au 12-22 用户「ROUTE切换RF ARC的时机过晚（LR330的项目里有修复实例）」→ `+rfseq`（并入 1.2.95）
+
+**实飞证据**（1.2.93，用户截图 + 17:13:25 日志快照
+`analysis\rf_entry_late_20261222\flight_1.2.93_ls983_late_switch.log`，339,809 B）：
+最后一段 `IDBON → LS983`（直腿 INBOUND70.4°）后接 `LS983 → LS985`（RF R12.00、右转75.0°）。
+
+- line 2005 CDU 扫描重编后：`active=1 activeLeg=1 nextLeg=2`，`leg[2] rf=1 ... entry=LS983`。
+- line 2048：`CDU active from page 1 held (fix ahead): 1 (LS983) stays, page 1 showed 2 (LS985)`；
+  说明 **FMS 页已排序到 RF 腿**，插件仍守住 LS983。
+- line 2050 ROUTE：距 LS983 `dist=0.2 NM`（在点前），`bank=+0.4`；
+  line 2054 `dist=0.6`（已过点 0.6），line 2057 `dist=1.3`（已过 1.3），仍 `src=ROUTE`，`bankCmd` 仅 `+0.6→+1.6`。
+- line 2060 才 `CDU active from page 1: 1 (LS983) -> 2 (LS985)`；
+  **首条 RF 帧 line 2061 已是 `src=RF ARC arc=7.50 tot=75.0 rerr=+0.13`、`bank=+1.2 bankCmd=+2.0`**。
+  line 2105 `arc=8.2` 才 `bankCmd=+25.0`；到 line 2119 `arc=14.6` 时 `rerr=+0.41 NM`、坡度仍只有+21.7°。
+  在 230 kt 下，多等 1.5 NM ≈ 25 s 才进 RF，飞机已经不带坡度飞进弧 7.5°。
+
+- **根因**：FF757 `src/sequencing.h::ActiveFixReached` 是普通 flyby 的守门：
+  入航垂线外且 `d > kSequenceReachedNm=1.5 NM` 才放行，或等转出到出航弦。RF 入口的下一条腿就在入口
+  与入航线相切，永远不会“滚出到出航弦”；照普通弯守到过点 1.5 NM 就必然晚切。
+  LR330 的 `UpdateTrack` 在过点处（`remain < 0.12 NM` / closest）立即 `AdvanceTrack` 进 RF，
+  且 0.6.10 的 `rf_entry_test` 规则禁止把 RF 出口弦当 flyby，所以 RF 从入口径向 0 接管。
+- **改法**：`ActiveFixReached` 在普通 overflown/outbound 判定之前新增：若**下一条腿**
+  `route.leg(idx+1)` 是可用 RF（`rfArc && rfTurn!=0 && rfRadiusNm>0.3 && rfTotalSweptDeg>5`）
+  且从当前 fix 开始（`firstWpt==idx` 或 `rfEntryWpt==idx`），返回 **true**，不再把入口 fix
+  守到过点 1.5 NM。调用方（页1、Airnav、重扫防回退）只在 FMS 页/锚已经指出下一点后才会请求前进；
+  进 RF 后 guidance 的 `rfLeadIn` 会沿入口切线直飞到弧，再由原有 `rfEngaged` 门
+  （`swept >= -1°`、径向误差 ≤1.5 NM）在入口前/入口处接管，不靠改 RF 坡度律。
+  普通 flyby 角（下一条非 RF）仍走原守门；RF 在更后一条（隔一条普通腿）不会提前放行。
+- **测试**：`tests/sequencing_tests.cpp` 用真实 `IDBON/LS983/LS985` 坐标新增四条断言：
+  距入口 0.25 NM、下一条为 RF 时必须已放行；同一几何去掉 `rfArc` 后普通弯仍须守住；
+  `ClampAdvancePastRfArcs` 允许这步进入 RF；RF 在两条腿之后时当前普通弯不提前放行。
+  sequencing 58 → **62**；**回退证明**：用改前 `backup\pre_rudauth_1.2.94\src\sequencing.h`
+  编译同一测试，精确失败 1 项（`next leg RF: release the entry fix before it is overflown`）。
+- **合并验证（1.2.95）**：与 `+rudauth` 合并，全量 **1019 项检查 0 失败**
+  （683/12/25/27/48/37/62/54/9/62），`ctest` **10/10**。宿主测试，不是实飞验证。
+- **最终构建/部署**：`build/dist/64/win.xpl` **3,677,449 B**，SHA256
+  `0131C506FEB90F0FCCADEC455B4D2F5446F7183F978193C103480E242E6459A3`；版本串尾
+  `+rfentry+rfbank+rudauth+rfseq`。用户 1.2.93 飞行退出（X-Plane进程消失）后，
+  旧 1.2.93（38D8…62EC0）已备份到 `backup\pre_rudauth_1.2.94\installed_1.2.93_win.xpl`
+  与机模 `win.xpl.bak-1.2.93`，写入后构建=机模 SHA 一致。14 项导入、4/4 入口。
+- **cfg**：`Output/preferences/757LVNAVPlus.cfg` 已写入 RUD 新增益 0.0096/0.048/0.0192，
+  保持 `rudder_coord_max=0.25`、`enable_rudder_coord=1`；旧 cfg 备份见 §8.0at。
+- **发布包（1.2.95）**：`757LVNAVPlus-win-1.2.95.zip`、`757LVNAVPlus-src-1.2.95.zip`；
+  哈希/大小记录 `backup\757LVNAVPlus-1.2.95.sha256`，包内含 `+rfseq` 的 `src/sequencing.h`、
+  新测试和分析材料。**状态：已部署，未实飞验证。**
+
+#### 下一趟重点验证（RF 入口）
+
+1. 启动行应为 `757 LNAV/VNAV Plus v1.2.95-EXPERIMENT+...rudauth+rfseq starting`。
+2. 直腿接近 RF 入口：FMS 页显示下一点（如 LS985）时，`CDU active from page 1` 应在入口附近
+   立即切到 RF 腿，不再出现 `held (fix ahead)` 后到过点 1.3–1.5 NM 才切。
+3. **首条 RF servo 应为 `arc≈0`（不是 7.5°）、`rerr≈0`、bank 尚小但 `bankCmd` 已开始压坡度**；
+   接下来几秒 bank 应在过入口前已增大，不再等 `arc=8.2°` 才从 +2 跳到 +25。
+   R12/230kt 这一弧的 `rerr` 峰值应明显低于 1.2.93 的 **+0.41 NM**，不应先无坡度直飞1.5NM再追圆。
+4. 同时观察 `rfLeadIn` 生效时仍有 `src=ROUTE`（允许，沿入航切线）；只有径向进入 `-1°` 门后
+   才切 `src=RF ARC`。普通 flyby 角在点前仍应保持原 `held (fix ahead)` 行为，不应提前丢弯。
+
+### 8.0at 12-22 用户「RUD限制调高到0.25（有时候会飞脱ND线）」→ `+rudauth`（并入 1.2.95；放大实际方向舵协调权限）
+
+**核对后确认的目标**：总限幅 `rudder_coord_max` 在源码默认值和机模正在使用的
+`Output/preferences/757LVNAVPlus.cfg` 里**都已经是 0.25**；1.2.93 实飞日志（17:08 快照
+`analysis\rud_review_20261222\flight_1.2.93_1708.log`，1,618 行、358 条 servo、350 条 RF ARC、
+209 条 `RUDDER coord:`）中实际 `out` 最大只有 **0.163**，从未用到 0.25。用户选择的目标是
+**“让实际 RUD 输出能用到 0.25”**（不是把已有 0.25 总限幅再改大，也不是改
+`rudder_coord_arc_max=0.15`）。
+
+- 证据：最大 RF 径向偏差段 `rerr +0.32 NM`（左 RF 弧，约 line 1199–1220，bank −25.6°、
+  beta≈−0.08°）只有 `raw=−0.154…−0.160`、`assist=0.000`（`w=0.00`；RF 弧
+  `flybyArcActive=false`，贴弧辅助只在普通 flyby 弧运行）。瓶颈是协调律增益标定，不是限幅值。
+- 改法（`+rudauth`）：只把 `config.h` 默认值及机模 cfg 的三项协调增益乘 **1.6**：
+  `rudder_coord_k_bank` **0.006 → 0.0096**、`_k_beta` **0.03 → 0.048**、`_k_roll` **0.012 → 0.0192**；
+  三者比例、符号、死区、EMA、基准恢复全部不变。**总限幅保持 `rudder_coord_max=0.25`**，
+  slew 仍 0.4/s；漂移/争夺/beta 发散释放、地面/AP/LNAV 门控、加性 `rudder_trim` 通道全部不变。
+  不新增 cfg 键；RUD 部分未改 RF 律、横侧、VNAV、flyby；CDU/航路的 RF 入口提前释放见 §8.0au。
+- 效果（标定）：25–26° 大坡度 + 少量 beta/滚转率时，指令可到 **±0.25**；10° 坡度、零 beta/滚转
+  约 **0.096**，不是全程满舵。把 1.2.93 实飞日志的输入按 1.6 倍缩放，触到 0.25 上限的样本从
+  个别尖峰增到 25 条，集中在高坡度段（含 RF 最大外偏那几行，由约 0.16 提升到 ~0.25）。
+- 测试：`tests/rudder_tests.cpp` 新增 `TestFullRudderAuthorityReachable`（连接 `config.h`，
+  锁默认增益、0.25 上限、左右对称、line 1214 实飞输入得到 −0.25、10° 坡度仅 0.096）；
+  rudder 45 → **54 项**；并入 1.2.95 后全量 **1019 项 0 失败**，`ctest` **10/10**。宿主测试，不是实飞验证。
+- 构建：并入最终 1.2.95（见 §8.0au）；中间 1.2.94 构建未部署未打包。改前源码在
+  `backup\pre_rudauth_1.2.94\`。
+- **cfg 已写入并回读**：已有 cfg 中显式值优先，已把 `rudder_coord_k_bank=0.0096`、
+  `_k_beta=0.048`、`_k_roll=0.0192` 写入 `Output/preferences/757LVNAVPlus.cfg`（保持
+  `rudder_coord_max=0.25`、`enable_rudder_coord=1`）。改前 cfg 备份在
+  `backup\pre_rudauth_1.2.94\757LVNAVPlus.cfg.before` 和机模 `Output/preferences/757LVNAVPlus.cfg.bak-rudauth`；
+  改动是在 X-Plane 完全退出后做的，避免退出时 `SaveConfig` 用内存旧值覆盖。
+- 下一趟验证：重启后启动行应为 `v1.2.95-EXPERIMENT+...rfentry+rfbank+rudauth+rfseq starting`；
+  `RUDDER coord` 行在大坡度（bank≈25°）应可见 `out` 到 **±0.25**（有 beta/滚转贡献时），10° 左右
+  应在 ~0.10 而不是满舵；观察 beta 是否仍接近 0、无左右摆舵/过协调、无 fight/divergence 释放。
+  若方向舵过量，优先把三项增益按同一比例回调（0.0090/0.045/0.018 等），不要把 0.25 总限幅改掉。
+
+### 8.0as 12-22 用户「参考 LR330 的 RF」改善 FF757 的 RF → 1.2.93 `+rfentry+rfbank`（已部署待飞）
+
+**范围**：改的是 FF757 项目 `E:\757LVNAVPlus-CIFPNav`；`E:\LR330 NAV plus` 只作为 RF 参考，未改它。
+起点是工作区/build 的 1.2.91 + 机模里仍在运行的 1.2.92 `+rffix`。改动前完整源码在
+`backup\pre_rf_757_1.2.93\`，实飞证据快照在
+`analysis\rf_review_20261222\rffix_flight_757LVNAVPlus.log`。
+
+#### 1.2.92 `+rffix` 实飞日志暴露了什么
+
+测试覆盖了全部 614 帧 `src=RF ARC`（20 个连续弧块），不是拿单一成功样本推断。**LR330 的两项机制在
+FF757 上确实需要**：专用 RF 坡度律、用物理弧身份维持的出口桥。但旧版只是把 LR330 0.4.9 的
+`rf_bank.h` 原样搬来，漏了入口几何，也没有按 FF757 的慢滚转重标定：
+
+- **入口提前转了半个 RF 弧**：最后一段 RF 是 R≈12 NM / 75°，前一条直腿 `active=2 next=3`。
+  日志 line 2179–2267 有 28 帧 `src=ROUTE tz=1 tot=37.7` 的普通 fly-by 转弯；它从距弧入口约
+  3.3 NM 就开转（`arc=0.0 rem=3.3`），到 line 2220 已 `arc=13.0 rem=0.6`。37.7° 恰好是 75° 弧的
+  弦角（半个扫掠角），说明 guidance 把 **RF 出口点的弦**当成了普通 flyby 出航段。
+  line 2268 切入 RF 时飞机已在圆内 **0.44 NM**，航迹 91.2° 比弧切线（约 69.5°）多转了 21.7°。
+- **弧内直接按 LR330 的 `kTrack*trackErr` 增压，导致 FF757 反坡摆动**：line 2417 `rerr=-0.01 NM`、
+  航迹 127.8、目标 115.4，旧律给出 `rtc=-17.4`、`bankCmd=-9.0`；line 2421/2426/2427 继续
+  `bankCmd=-12.4/-13.7/-13.6`，机身坡度从 +16.7° 过零翻到 −8.7°，航迹 128.3→127.4 回头。
+  最后这个 107 帧弧块有 38 帧 `bankCmd` 与计划转弯坡度反号。1.2.65 以后 FF757 的
+  `lnav_bank_arc_radial_gain/damp/max_deg` 已是 8/8/6，而 LR330 原律在圆内仍只吃无上限的
+  `kTrack*trackErr`，所以慢滚转的 FF757 会来回过冲。
+- **出口桥是有效的、应保留**：日志有 7 帧 `src=ROUTE rfx=1`（line 1086/1444/1589–1592/1827/2132），
+  都是导向退出切线的有界指令而不是满反坡，下一帧 CDU 即推进。问题不在桥本身。
+
+#### 改法（参考 LR330，不原样照抄）
+
+1. **禁止把下一段 RF 的出口弦当成 flyby 转角**（`src/guidance.cpp`，ROUTE 分支计算 `haveNext`）：
+   加 `!next->rfArc`。上一腿就按直线飞到弧入口，RF 由专门分支在入口径向接管；不再预压坡度。
+   这是 LR330 `rf_entry_test` 的同一规则，原样移植为 `tests/rf_entry_test.cpp`。
+2. **新增 FF757 专用 `src/rf_bank.h`（沿用 LR330 的函数/身份命名），由 `plugin.cpp::ComputeBankTarget()`
+   在通用前馈方向门之前接管所有 RF 帧**：
+   - RF 帧绝不因通用方向/趋势门丢掉前馈；`rfu=` 在 RF 上固定为 1（方向门只留诊断）。
+   - 航向误差 trim 内外都限 **±10°**；圆内增益从圆上的 `0.3·kTrack`（1.4 时 0.42）平滑升到
+     `|rerr|=0.15 NM` 时的完整 `kTrack`，消掉 LR330 在 rerr=0 处从 0.42 跳到 1.4 的突跳。
+   - 阻尼径向项内侧外侧都生效（8/8/6 来自现有 `lnav_bank_arc_radial_*`，速率钳 ±2 NM/s），
+     其自身限幅不超过 `|turnBankDeg|-0.5`，**不能单靠径向项把弯反向**。
+   - 总坡度相对计划转弯最多反 **8°**（`RfBankTuning::maxReverseBankDeg`）；最后一段实飞样本
+     line 2426 的 `bankCmd` 由旧律 **−13.6°** 变为 **−2.6°**，旧律的 −25° 满反坡不会再出现。
+     FF757 的 AP 慢滚转用「AP 每 1° 杆-坡度差 0.2°/s、杆 3°/s 限速、1 s 延迟」约束，
+     在宿主闭环中验证，阈值见测试。
+   - 用现有 cfg 键：`lnav_bank_k_track`、`lnav_bank_arc_radial_gain/damp/max_deg`、
+     `lnav_bank_max_deg`；不新增 cfg 键。8° 反坡上限、0.15 NM 增益段是内部常量。
+3. **RF 出口桥（LR330 的物理身份与链式弧规则）**：`RfArcIdentity{exit fix, radius, successor}`，
+   不看会随 CDU 重扫变化的 leg 行号/索引；`RfExitBridgeActive` 只在 `source != "RF ARC"` 且
+   `g_lnav.activeLeg` 仍是同一条物理弧时生效。用有界 ±10° 的 `RfExitBridgeBankDeg` 保持退出切线，
+   直到 FMS/CDU 真换腿；相邻**同向** RF 弧（`NextLegContinuesArc`）则跟实时弧切线、用正常
+   kTrack 和 ±10° 上限，不提前改平。进入/切换到另一条物理弧时清径向速率/趋势记忆。
+4. **状态隔离与诊断**：RF 帧不再污染通用弧的径向速率/趋势/滤波器记忆；出口桥同样不污染。
+   servo L 行仍保留 `ff=`，新增 `rfu= rtc= rrc= rfx=`（RF 的航迹 trim、径向 trim、出口桥标志）；
+   非 RF 帧 `rtc/rrc=0`、`rfx=0`。`ClearRollOverride()` 清 RF 运行态与已记弧身份。
+
+#### 验证（宿主，不是 X-Plane 实飞精度证明）
+
+- 新 `757lvnv_rf_entry`（`rf_entry_test`，**9 项**）：直腿→RF 时不得出现 `turnBankValid` /
+  `flybyArcActive` / `turnZone=1` / 37.5° 假转角；普通 flyby 仍保留。**回退证据**：移植测试
+  在未改的 1.2.91 guidance 上精确失败 **4 项**；改后全过。
+- 新 `757lvnv_rf_bank`（`rf_bank_tests`，**62 项**）：健康弧保计划坡度；方向门诊断不再关前馈；
+  line 2426 实飞帧的旧 −13.6°→新 −2.6°（含 `rtc=-10`、`rrc=-1.04`）；左右弧 8° 反坡上限；
+  R12/230/75°、R6/300/90° 圆内偏移、R4.7/160/90° 左短弧、真实坏入口（e=−0.44、
+  21.7° 超转）在 FD 3°/s、AP 0.2/s per deg、1 s 延迟模型中的闭合；物理身份跨重扫、
+  半径/后继隔离、出口桥 ±10°、同向链式弧、弧切线几何。
+- **全量 1006 项检查 0 失败**：`683 / 12 / 25 / 27 / 48 / 37 / 58 / 45`（既有 935）+
+  `rf_entry 9 + rf_bank 62`；`ctest` **10/10 PASS**。原有 guidance、CDU、CIFP、VNAV 测试全保留。
+
+#### 构建、部署与发布包
+
+- 最终 `build/dist/64/win.xpl`：**3,677,449 B**，SHA256
+  `38D8FEFB22FB438AF686A4B1D10C9D63DC1BF0A282DAA5230DED40E0B4462EC0`。
+  导入仍为 14 项（KERNEL32 + 12×UCRT api-set + XPLM_64.dll），4/4 入口存在；
+  把 PATH 砍到只剩 System32 + 临时 XPLM 目录后 ctypes 加载成功、4/4 入口可解析。
+- **2026-12-22 已部署**：部署前确认 X-Plane 未运行；机模原 1.2.92 `+rffix`
+  （3,676,937 B，SHA256 `582CB518C94C92EF225EDADF6821BEED9D44EC3528737D920D32CDCCCE31F710`）
+  备份到 `backup\pre_rf_757_1.2.93\installed_1.2.92_rffix_win.xpl` 和机模目录
+  `win.xpl.bak-1.2.92`。写入后机模 `win.xpl` 与 `build/dist` 哈希一致（38D8…EC0）。
+- 发布包（最终由根目录下同一份构建生成）：`757LVNAVPlus-win-1.2.93.zip` 与
+  `757LVNAVPlus-src-1.2.93.zip`；校验值见 `backup\757LVNAVPlus-1.2.93.sha256`，包内 win.xpl
+  必须与上面的 38D8…EC0 一致。源码包包含 `src/rf_bank.h`、`tests/rf_entry_test.cpp`、
+  `tests/rf_bank_tests.cpp`、`analysis/rf_review_20261222/rf_control_sim.py` 与本版文档。
+- **状态：已部署，未实飞验证。** 本版把 LR330 的入口/出口/专用律原则和 FF757 的慢滚转约束
+  合并；宿主通过只能证明无已知回归，实飞前不要把它写成已修复实飞。
+
+#### 下一趟重点验证
+
+1. 启动日志首行必须是 `757 LNAV/VNAV Plus v1.2.93-EXPERIMENT+...tightleadbank+rfentry+rfbank starting`
+   （含完整实验后缀）；状态窗短标题应显示 `v1.2.93`。
+2. **直腿进 RF 入口**：入口前不应再出现 `src=ROUTE tz=1`、`tot≈半个 RF 扫角` 的合成转弯；
+   到入口才进 `src=RF ARC`，首帧 `rerr` 应近 0、航迹贴近入口切线，不应再出现 `rerr≈−0.44`、
+   航迹超前切线 20° 的入口。
+3. **弧内**：每帧 `rfu=1`；`|rtc|≤10`、`|rrc|≤6`；`bankCmd` 与 `tb` 反号时绝对值 ≤8°；
+   不得再出现旧 `+rffix` 那种 1 s 级 `bankCmd +20 → −13 → +20` 的反坡振荡或 −25° 反向满坡。
+   若仍有持续外偏，先看 `rerr/rtc/rrc/bank/bankCmd/fd` 同帧序列和 `lnav_bank_k_track` 实机值
+   （本机 cfg 1.6；测试按 1.4、环路有裕度）。不要先改 `rf_bank` 的 8° 反坡上限。
+4. **弧末/连续弧**：guidance 先退 `src=ROUTE` 而 CDU 尚未换腿时应出现 `rfx=1` 且 `|bankCmd|≤10°`
+   （纯退出切线用 0.3·kTrack 软律），FMS 换腿后立刻释放；相邻同向 RF 弧应连续，不应提前改平或
+   甩向另一边。若桥不亮，检查 `tracked leg` 的 exit/radius/successor 身份和 `active` 重编号。
+5. 普通 flyby、HOLD、VNAV 与方向舵逻辑未在本版改动；仍用此前实飞基线回归。
+
+### 8.0ar 12-18 用户「恢复1.2.91的代码」→ 回退 `+rffix`（工作区/build 回到 1.2.91）
+
+- 从 12-12 的 1.2.91 快照（`757LVNAVPlus-src-1.2.91.zip`）恢复 `src/plugin.cpp`、`src/version.h`、`CMakeLists.txt`，删除 `src/rf_bank.h`、`tests/rf_bank_tests.cpp` 与 CMake 目标 `757lvnv_rf_bank`（`+rffix` 的全部代码/测试）。
+- 重建 `1.2.91-EXPERIMENT+…+tightleadbank`：3,669,433 B，sha `3524EC6C…9F0090`（与 12-11 的 `A9BA445F…B816FF` 同大小，仅链接时间戳不同）；**935 项 0 失败**（683/48/37/25/27/12/58/45），`ctest` **8/8**。
+- 机模**未重新部署**：仍是 1.2.92（`582CB518…F710`）。要飞 1.2.91 可把 `win.xpl.bak-1.2.91`（`A9BA445F…`）换回，或部署本次重建的 `build/dist`（`3524EC6C…`）。
+- 顺带完成 12-12 被占用的 1.2.91 src 包替换：`757LVNAVPlus-src-1.2.91.zip` 现为 **516,954 B / 63 项 / sha `A1B1C831…36C182`**（README = `3B1CE3F8…01FFED`，不含 `rf_bank.h`）；win 包不变（`BA14D768…ADFB7B7`）；1.2.92 的 win/src 包保留在根目录作历史。
+- 文档：`version.h` 回 1.2.91；README / RELEASE_NOTES / CONFIG 本来就是 1.2.91 版，无需改；CHANGELOG 顶部加回退说明（1.2.92 条目保留为历史）。
+
+### 8.0aq 12-17 09:3x 用户「把 RF 段的逻辑移植到 FF757（修复的部分）」→ `+rffix`（1.2.92，已部署待飞）
+
+把 A330 项目（`E:\LR330 NAV plus`，其 0.4.9）的 RF 控制修复移植过来。移植前 RF 弧走 `ComputeBankTarget()` 的**通用弧分支**：
+
+- 方向门/趋势门一旦判定前馈不可用，就落到 `ArcFeedForwardFallbackDeg`——它禁止命令翻号，只保留名义坡度，**弧内径向误差完全没有闭环**（A330 2026-12-13 LS803→LS602：`rerr` −0.06 → −0.73 NM）。
+- 通用径向项在左弧弧内与“旋转目标”的纠偏方向相反，叠加会互相抵消。
+- 弧径向扫完后 guidance 不再报 `RF ARC`（`rfArcFlown`），而活动腿在排序推进前仍是这条弧，直线段律会按出口航点重建合成转弯（A330 实飞：反向 +25° 满坡度，直到 FMS 换段）。
+
+修改：
+
+- **新增 `src/rf_bank.h`**（纯函数、无 XPLM）：`RfBankTargetDeg()` + 弧身份（出口航点 / 半径 / 下一航点）+ 出口桥 + 切线/链式弧小工具。
+- **`src/plugin.cpp::ComputeBankTarget()`** 加 RF 专用分支：弧内（`rerr<0`）= `turnBank + lnav_bank_k_track·trackErr`（总限幅 `lnav_bank_max_deg`，**允许翻号**追旋转目标，不叠通用径向项）；弧外保留原有界带速率阻尼径向修正（`lnav_bank_arc_radial_gain/damp/max_deg`，速率钳 ±2 NM/s）与 0.3·kTrack / ±10° 修剪；方向门、趋势门保留但**只作诊断**（servo `rfu=`），不再让弧内失去闭环；RF 帧给 `BankLegHold` 报 ff=1，避免“前馈丢失冻结”对抗弧内纠偏。
+- **出口桥**：`source != "RF ARC"` 且活动腿仍是同一条物理弧（CDU 重扫重编号不解除）时，按弧出口切线给 ≤±10° 的 course-only 坡度；链式同向弧改为跟弧自身切线（正常 kTrack）；真正换腿立即解除。
+- **换弧重置**趋势/径向速率记忆；RF 帧不再污染 fly-by 分支的径向速率记忆（`s_arcRateInit`）。
+- servo 日志追加 `rfu= rtc= rrc= rfx=`；`ClearRollOverride()` 一并清 RF 运行时。
+- **未移植**（A330 专属）：CIFP 精确 RF 几何（本项目自带 `cifp_parser`）、DIR 重入抑制、`InitTrack` 镜像/入口切线猜测、OFFSET。
+
+验证：
+
+- 新增 `tests/rf_bank_tests.cpp`（ctest `757lvnv_rf_bank`，**50 项**）：实飞弧内帧、弧外/健康弧、极坐标闭环收敛（终值 |rerr|<0.02 NM、峰值<0.35 NM）、出口桥身份与 ±10° 上限、腿身份/链式弧/切线。
+- 全量 `683 / 12 / 25 / 27 / 48 / 37 / 58 / 45 / 50` = **985 项 0 失败**，`ctest` **9/9**。
+- 回退对比（宿主模型，同一起点 rerr −0.06 NM / bank −18° / track 256.9 / 159 kt / R 4.7 NM，180 s）：旧律终值 **−0.840 NM**（峰值 1.362 NM），新律 **+0.000 NM**（峰值 0.196 NM）；实飞弧内四帧指令旧律 `−4.50 / −4.50 / +7.23 / +7.69`，新律 `+17.34 / +16.50 / +20.16 / +21.20`。**宿主回归，不是 X-Plane 实飞精度证明。**
+- 构建/部署：`1.2.92-EXPERIMENT+…+tightleadbank+rffix`，3,676,937 B，sha `582CB518C94C92EF225EDADF6821BEED9D44EC3528737D920D32CDCCCE31F710`；X-Plane 退出后已部署（机模 = build 双向 sha MATCH、版本串确认），换下的 1.2.91 存 `win.xpl.bak-1.2.91`（`A9BA445F…B816FF`）。
+- 发布包（部署后打包）：`757LVNAVPlus-win-1.2.92.zip`（1,100,664 B，16 项，zip sha `47416A9A…C467B`，包内 win.xpl = `582CB518…F710` 已解包比对）、`757LVNAVPlus-src-1.2.92.zip`（530,198 B，65 项，sha `0F85BB31…85B80`）。用 `System.IO.Compression.ZipArchive` 逐项写入（正斜杠路径）、`64/win.xpl` 排第一。包内 `RELEASE_NOTES.md` 仍是 1.2.91 版。
+- 待飞检查点：DIR→RF 入口不应再出现 `rerr` 持续增长；`rfu=0` 时 `cmd` 仍应执行弧内纠偏；弧完成后若排序未推进应见 `rfx=1` 且 `|bankCmd| ≤ 10°`，不得再出现直线段律的反向满坡度。
+
 ### 8.0ap 12-11 18:1x 用户「NJ112 小半径九十度弧不圆」→ `+tightleadbank`（1.2.91，已部署待飞）
 
 1.2.90 实飞 NJ112（90.2°、计划半径 1.5 NM、185 kt）日志：
@@ -295,8 +1181,9 @@ desired = radialNow + dir * (90 + clamp(atan2(radialErr, L), ±30°))
 
 - 回归：guidance 677→**683**，全量 **935 项 0 失败**（683/48/37/25/27/12/58/45），ctest 8/8。新增 6 项：tight 90→12、左转→−12、宽弯/浅弯/关闭/已低于上限→原值；回退证明：禁用 cap → 精确 2 失败。
 - 构建：`1.2.91-…+tightleadbank`，3,669,433 B，sha `A9BA445F…B816FF`；X-Plane 退出后已部署（现役 1.2.90 备份 `win.xpl.bak-1.2.90`，`692A4100…B03D794CF`；14 导入、4/4 入口）。
-- 发布包：`757LVNAVPlus-win-1.2.91.zip`（1,093,960 B，16 项，zip sha `370A6C3D…ED1FB35`，包内 win.xpl = `A9BA445F…B816FF`）、`757LVNAVPlus-src-1.2.91.zip`（513,352 B，63 项，sha `B62D39D8…1655697`）。
+- 发布包（12-12 重打，含更新后的 README）：`757LVNAVPlus-win-1.2.91.zip`（1,096,391 B，16 项，zip sha `BA14D768…ADFB7B7`，包内 win.xpl = `A9BA445F…B816FF`、README = `3B1CE3F8…01FFED`）、`757LVNAVPlus-src-1.2.91.zip`（516,954 B，63 项，sha `A1B1C831…36C182`）。12-11 18:12 的旧包（win 1,094,834 B / `050AC0E4…D165D9C2`、src 515,294 B / `A037F9B1…34B25666`）包内 README 仍是 1.2.69/1.2.79，已由本次重打取代。
 - 待验：NJ112 lead 阶段 bankCmd 上限应约 12°、进弧 track 提前量约 12–13°（原 24°）；中段 bank 应回到 18–22°，不再出现 6.5° 平段。若仍偏外/偏内，调 `lnav_turn_fd_tight_lead_bank_deg`（10–15）或半径阈值；RF 应逐位不变。
+- 12-11 19:0x 实飞后按用户要求把实机 `lnav_turn_fd_k_track` 从 **1.4 调到 1.6**（lead cap 仍 12，entry 仍 0.5）；只改 cfg，不重构建。
 
 ### 8.0ao 12-11 15:5x 发布包 1.2.90（win + src）
 

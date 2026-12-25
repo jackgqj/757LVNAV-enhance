@@ -26,6 +26,12 @@ public:
 
     bool resolve(const std::vector<std::string>& idents, double anchorLat,
                  double anchorLon, std::vector<NavFix>& out);
+    // 1.2.100: CIFP/RF coordinate resolution uses ONLY X-Plane native
+    // earth_fix.dat (Custom Data first, default fallback), never GNS430
+    // Waypoints.txt.  The CIFP .dat rows carry identifiers, not coordinates;
+    // earth_fix.dat is X-Plane's paired coordinate database for CIFP.
+    bool resolveNative(const std::vector<std::string>& idents, double anchorLat,
+                       double anchorLon, std::vector<NavFix>& out);
 
     // Build the whole index (FF757 text files + X-Plane earth_fix.dat) up
     // front.  Called once from the plugin start so no route scan ever reads a
@@ -51,7 +57,7 @@ private:
                       int lonField, bool airportRowsOnly);
     // X-Plane's own fix database; contains computed procedure fixes (e.g. RF
     // arc centres such as CFBRK) that the FF757 navdata does not carry.
-    void addEarthFixRows(const std::string& path);
+    void addEarthFixRows(const std::string& path, std::vector<FixEntry>& dest);
     void indexLookup(const std::string& ident);
 
     std::string root_;
@@ -59,6 +65,11 @@ private:
     std::map<std::string, std::vector<NavFix>> cache_;
     std::vector<FixEntry> index_;
     bool indexBuilt_ = false;
+    void ensureNativeIndex();
+    void indexLookupNative(const std::string& ident);
+    std::vector<FixEntry> nativeIndex_;
+    bool nativeIndexBuilt_ = false;
+    std::map<std::string, std::vector<NavFix>> nativeCache_;
     // Idents already looked up, whether or not they were found, so a route
     // rebuild never touches the same unresolved ident again.
     std::set<std::string> attempted_;

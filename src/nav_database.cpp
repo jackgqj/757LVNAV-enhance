@@ -1,5 +1,7 @@
 #include "nav_database.h"
 
+#include "nav_paths.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -140,10 +142,21 @@ void NavDatabase::ensureIndex() {
     // the 15 MB / ~390 ms scan that used to run on the flight loop for every
     // route fix the FF757 navdata did not carry.
     index_.reserve(700000);
-    addIndexRows(root_ + "Custom Data/STSFF/navdata/Waypoints.txt", 0, 1, 2, false);
-    addIndexRows(root_ + "Custom Data/STSFF/navdata/Navaids.txt", 0, 6, 7, false);
-    addIndexRows(root_ + "Custom Data/STSFF/navdata/Airports.txt", 1, 3, 4, true);
-    addEarthFixRows(root_ + "Resources/default data/earth_fix.dat");
+    // FF757 STSFF first, then the standard X-Plane GNS430 directory.  Use one
+    // complete set; do not mix a Waypoints file from one cycle with Airports
+    // from another.  (1.2.96 read STSFF only, so a GNS430 install under
+    // Custom Data/GNS430/navdata was invisible.)
+    for (const std::string& navRoot : Gns430NavdataRoots(root_)) {
+        if (FirstExistingNavFile({navRoot + "Waypoints.txt"}).empty()) continue;
+        addIndexRows(navRoot + "Waypoints.txt", 0, 1, 2, false);
+        addIndexRows(navRoot + "Navaids.txt", 0, 6, 7, false);
+        addIndexRows(navRoot + "Airports.txt", 1, 3, 4, true);
+        break;
+    }
+    // Native custom data overrides default earth_fix.dat.  Docs promised this
+    // path since the CIFP work; the old code used default only.
+    const std::string earthFix = FirstExistingNavFile(EarthFixCandidates(root_));
+    if (!earthFix.empty()) addEarthFixRows(earthFix, index_);
 
     std::sort(index_.begin(), index_.end(),
               [](const FixEntry& a, const FixEntry& b) {
@@ -172,7 +185,8 @@ void NavDatabase::indexLookup(const std::string& ident) {
     }
 }
 
-void NavDatabase::addEarthFixRows(const std::string& path) {
+void NavDatabase::addEarthFixRows(const std::string& path,
+                                  std::vector<FixEntry>& dest) {
     std::ifstream file(path);
     if (!file.is_open()) return;
     std::string line;
@@ -216,8 +230,8 @@ void NavDatabase::addEarthFixRows(const std::string& path) {
         entry.id[n] = '\0';
         entry.lat = static_cast<float>(lat);
         entry.lon = static_cast<float>(lon);
-        index_.push_back(entry);
-        if (index_.size() >= 700000) break;   // hard memory cap (~11 MB)
+        dest.push_back(entry);
+        if (dest.size() >= 700000) break;   // hard memory cap (~11 MB)
     }
 }
 
@@ -248,12 +262,22 @@ bool NavDatabase::resolve(const std::vector<std::string>& idents, double anchorL
     }
     if (!missing.empty() && !probeDone_) {
         probeDone_ = true;
-        std::ifstream probe(root_ + "Custom Data/STSFF/navdata/Waypoints.txt");
-        if (!probe.is_open()) {
-            lastError_ = "FF757 navdata Waypoints.txt not found";
+        bool anySource = false;
+        for (const std::string& navRoot : Gns430NavdataRoots(root_)) {
+            if (!FirstExistingNavFile({navRoot + "Waypoints.txt"}).empty()) {
+                anySource = true;
+                break;
+            }
+        }
+        if (!FirstExistingNavFile(EarthFixCandidates(root_)).empty()) {
+            anySource = true;
+        }
+        if (!anySource) {
+            lastError_ =
+                "no navdata source found (STSFF/GNS430 Waypoints.txt or earth_fix.dat)";
             return false;
         }
-        lastError_ = "waypoint identifiers not found in navdata";
+        lastError_ = "waypoint identifiers not found in the selected navdata";
     }
 
     double prevLat = anchorLat;
@@ -282,6 +306,69 @@ bool NavDatabase::resolve(const std::vector<std::string>& idents, double anchorL
             lastError_ = "fix too far from route; ignored";
             continue;
         }
+        out[i] = *best;
+        prevLat = best->lat;
+        prevLon = best->lon;
+        any = true;
+    }
+    return any;
+}
+
+void NavDatabase::ensureNativeIndex() {
+    if (nativeIndexBuilt_) return;
+    nativeIndexBuilt_ = true;
+    const std::string path = FirstExistingNavFile(EarthFixCandidates(root_));
+    if (!path.empty()) addEarthFixRows(path, nativeIndex_);
+    std::sort(nativeIndex_.begin(), nativeIndex_.end(),
+              [](const FixEntry& a, const FixEntry& b) {
+                  return std::strcmp(a.id, b.id) < 0;
+              });
+}
+
+void NavDatabase::indexLookupNative(const std::string& ident) {
+    const std::string key = Upper(Trim(ident));
+    if (!nativeCache_.count(key)) {
+        FixEntry probe;
+        std::snprintf(probe.id, sizeof(probe.id), "%s", key.c_str());
+        auto it = std::lower_bound(
+            nativeIndex_.begin(), nativeIndex_.end(), probe,
+            [](const FixEntry& a, const FixEntry& b) {
+                return std::strcmp(a.id, b.id) < 0;
+            });
+        for (; it != nativeIndex_.end() &&
+               std::strcmp(it->id, probe.id) == 0; ++it) {
+            AddCandidate(nativeCache_, probe.id, it->lat, it->lon);
+        }
+    }
+}
+
+bool NavDatabase::resolveNative(const std::vector<std::string>& idents,
+                                double anchorLat, double anchorLon,
+                                std::vector<NavFix>& out) {
+    out.assign(idents.size(), NavFix{});
+    if (idents.empty()) return false;
+    ensureNativeIndex();
+    if (nativeIndex_.empty()) return false;
+    double prevLat = anchorLat;
+    double prevLon = anchorLon;
+    bool any = false;
+    for (size_t i = 0; i < idents.size(); ++i) {
+        const std::string key = Upper(Trim(idents[i]));
+        if (key.empty()) continue;
+        indexLookupNative(key);
+        auto it = nativeCache_.find(key);
+        if (it == nativeCache_.end() || it->second.empty()) continue;
+        const NavFix* best = nullptr;
+        double bestDist = 1e30;
+        for (const NavFix& fix : it->second) {
+            const double d = RoughDistanceSq(prevLat, prevLon, fix.lat, fix.lon);
+            if (d < bestDist) {
+                bestDist = d;
+                best = &fix;
+            }
+        }
+        if (!best) continue;
+        if (std::sqrt(bestDist) * 60.0 > 500.0) continue;
         out[i] = *best;
         prevLat = best->lat;
         prevLon = best->lon;

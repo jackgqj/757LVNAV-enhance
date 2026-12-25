@@ -2,6 +2,7 @@
 
 #include "geo.h"
 #include "nav_database.h"
+#include "nav_paths.h"
 #include "route_model.h"
 
 #include <algorithm>
@@ -233,7 +234,32 @@ void CifpDatabase::loadAirports() {
     if (airportsLoaded_) return;
     airportsLoaded_ = true;
 
-    std::ifstream file(root_ + "Custom Data/STSFF/navdata/Airports.txt");
+    // 1.2.100: use the native X-Plane airport reference that accompanies the
+    // CIFP dataset (Custom Data/earth_aptmeta.dat, default fallback) before
+    // the legacy GNS430 Airports.txt path.
+    for (const NativeAirport& a : LoadNativeAirports(root_)) {
+        AirportFix fix;
+        fix.ident = a.ident;
+        fix.lat = a.lat;
+        fix.lon = a.lon;
+        airports_.push_back(fix);
+    }
+    if (!airports_.empty()) return;
+
+    // CIFP carries no airport coordinates.  Accept the FF757 STSFF set first,
+    // then the standard X-Plane GNS430 navdata directory (1.2.97 +navpaths).
+    // Without this fallback a GNS430 install in Custom Data/GNS430/navdata
+    // made CIFP procedure detection say "no CIFP departure match".
+    std::string airportsPath;
+    for (const std::string& navRoot : Gns430NavdataRoots(root_)) {
+        const std::string path = navRoot + "Airports.txt";
+        if (!FirstExistingNavFile({path}).empty()) {
+            airportsPath = path;
+            break;
+        }
+    }
+    if (airportsPath.empty()) return;
+    std::ifstream file(airportsPath);
     if (!file.is_open()) return;
     std::string line;
     while (std::getline(file, line)) {
@@ -522,7 +548,7 @@ void AnnotateRfArcs(RouteSnapshot& route, CifpDatabase& cifp, NavDatabase& nav) 
                 continue;
             }
             std::vector<NavFix> entryFix;
-            if (!nav.resolve(std::vector<std::string>{arc.entryIdent}, exitW->lat,
+            if (!nav.resolveNative(std::vector<std::string>{arc.entryIdent}, exitW->lat,
                              exitW->lon, entryFix) ||
                 entryFix.empty() || !entryFix[0].valid) {
                 continue;
@@ -539,7 +565,7 @@ void AnnotateRfArcs(RouteSnapshot& route, CifpDatabase& cifp, NavDatabase& nav) 
         bool haveCenter = false;
 
         std::vector<NavFix> fix;
-        if (nav.resolve(std::vector<std::string>{arc.centerIdent}, exitW->lat,
+        if (nav.resolveNative(std::vector<std::string>{arc.centerIdent}, exitW->lat,
                         exitW->lon, fix) &&
             !fix.empty() && fix[0].valid) {
             // Sanity: the centre must sit one radius away from both ends.

@@ -3,6 +3,7 @@
 // deadband, clamp/slew, roll-rate filter and the additive base recovery that
 // keeps the bias from accumulating or fighting the model's own trim.
 #include "rudder_controller.h"
+#include "config.h"
 
 #include <cmath>
 #include <cstdio>
@@ -155,12 +156,56 @@ static void TestArcAssist() {
                "arc assist max zero off");
 }
 
+static void TestFullRudderAuthorityReachable() {
+    // 1.2.94 (+rudauth): keep the 0.25 cap, but make the coordination gains
+    // large enough to actually reach it in a steep turn.  Inputs are from the
+    // 1.2.93 flight log RUDDER line 1214 (left RF arc, peak radial error).
+    Config cfg;
+    CHECK_NEAR(cfg.rudderCoordMax, 0.25, 1e-12, "RUD authority cap stays 0.25");
+    CHECK_NEAR(cfg.rudderCoordKBank, 0.0096, 1e-12,
+               "default bank gain is the 1.6x value");
+    CHECK_NEAR(cfg.rudderCoordKBeta, 0.048, 1e-12,
+               "default beta gain is the 1.6x value");
+    CHECK_NEAR(cfg.rudderCoordKRoll, 0.0192, 1e-12,
+               "default roll-rate gain is the 1.6x value");
+    const double raw = RudderCoordRaw(-25.7, -0.15, -0.13,
+                                      cfg.rudderCoordKBank,
+                                      cfg.rudderCoordKBeta,
+                                      cfg.rudderCoordKRoll);
+    CHECK_NEAR(raw, -0.256416, 1e-9,
+               "steep-turn coordination gain requests more than the old 0.16");
+    const double out = RudderCoordSlewClamp(raw, -0.2, 10.0,
+                                            cfg.rudderCoordMax,
+                                            cfg.rudderCoordSlewPerSec);
+    CHECK_NEAR(out, -0.25, 1e-12,
+               "steep-turn command reaches the full 0.25 RUD authority");
+    const double rawRight = RudderCoordRaw(25.7, 0.15, 0.13,
+                                           cfg.rudderCoordKBank,
+                                           cfg.rudderCoordKBeta,
+                                           cfg.rudderCoordKRoll);
+    CHECK_NEAR(RudderCoordSlewClamp(rawRight, 0.2, 10.0,
+                                    cfg.rudderCoordMax,
+                                    cfg.rudderCoordSlewPerSec),
+               0.25, 1e-12, "right-turn command reaches the same 0.25 cap");
+    // Moderate bank stays well below the cap: this is not a constant full-scale
+    // rudder command, only enough gain for the envelope to use its 0.25 limit.
+    const double moderate = RudderCoordSlewClamp(
+        RudderCoordRaw(10.0, 0.0, 0.0, cfg.rudderCoordKBank,
+                       cfg.rudderCoordKBeta, cfg.rudderCoordKRoll),
+        0.0, 10.0, cfg.rudderCoordMax, cfg.rudderCoordSlewPerSec);
+    CHECK_NEAR(moderate, 0.096, 1e-9,
+               "moderate bank gets 1.6x old trim, not full authority");
+    CHECK(std::abs(moderate) < cfg.rudderCoordMax,
+          "moderate bank must remain below the 0.25 hard cap");
+}
+
 int main() {
     TestLawSignsAndDeadband();
     TestClampAndSlew();
     TestRollRateFilter();
     TestAdditiveBaseRecovery();
     TestArcAssist();
+    TestFullRudderAuthorityReachable();
     std::printf("rudder: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

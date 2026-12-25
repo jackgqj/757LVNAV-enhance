@@ -1,6 +1,7 @@
 #include "procedure_parser.h"
 
 #include "geo.h"
+#include "nav_paths.h"
 
 #include <algorithm>
 #include <cctype>
@@ -230,18 +231,38 @@ bool CifpProcedureDatabase::nearestAirport(double lat, double lon, double maxNm,
         if (!root.empty() && root.back() != '/' && root.back() != '\\') {
             root += '/';
         }
-        std::ifstream in(root + "Custom Data/STSFF/navdata/Airports.txt");
-        std::string line;
-        while (std::getline(in, line)) {
-            const std::vector<std::string> parts = SplitComma(line);
-            if (parts.size() < 5) continue;
-            if (Upper(Trim(parts[0])) != "A") continue;
+        // 1.2.100: native earth_aptmeta.dat is the CIFP coordinate partner.
+        for (const NativeAirport& native : LoadNativeAirports(root)) {
             AirportRef a;
-            a.icao = Upper(Trim(parts[1]));
-            a.lat = ToDouble(parts[3]);
-            a.lon = ToDouble(parts[4]);
+            a.icao = Upper(Trim(native.ident));
+            a.lat = native.lat;
+            a.lon = native.lon;
             if (!a.icao.empty() && ValidLatLon(a.lat, a.lon)) {
                 airports_.push_back(a);
+            }
+        }
+        if (airports_.empty()) {
+            std::string airportsPath;
+            for (const std::string& navRoot : Gns430NavdataRoots(root)) {
+                const std::string path = navRoot + "Airports.txt";
+                if (!FirstExistingNavFile({path}).empty()) {
+                    airportsPath = path;
+                    break;
+                }
+            }
+            std::ifstream in(airportsPath);
+            std::string line;
+            while (std::getline(in, line)) {
+                const std::vector<std::string> parts = SplitComma(line);
+                if (parts.size() < 5) continue;
+                if (Upper(Trim(parts[0])) != "A") continue;
+                AirportRef a;
+                a.icao = Upper(Trim(parts[1]));
+                a.lat = ToDouble(parts[3]);
+                a.lon = ToDouble(parts[4]);
+                if (!a.icao.empty() && ValidLatLon(a.lat, a.lon)) {
+                    airports_.push_back(a);
+                }
             }
         }
     }
@@ -265,7 +286,24 @@ bool CifpProcedureDatabase::airportLatLon(const std::string& icao, double& lat,
                                           double& lon) const {
     std::string root = root_;
     if (!root.empty() && root.back() != '/' && root.back() != '\\') root += '/';
-    std::ifstream in(root + "Custom Data/STSFF/navdata/Airports.txt");
+    {
+        const std::string want = Upper(Trim(icao));
+        for (const NativeAirport& a : LoadNativeAirports(root)) {
+            if (Upper(Trim(a.ident)) != want) continue;
+            lat = a.lat;
+            lon = a.lon;
+            return ValidLatLon(lat, lon);
+        }
+    }
+    std::string airportsPath;
+    for (const std::string& navRoot : Gns430NavdataRoots(root)) {
+        const std::string path = navRoot + "Airports.txt";
+        if (!FirstExistingNavFile({path}).empty()) {
+            airportsPath = path;
+            break;
+        }
+    }
+    std::ifstream in(airportsPath);
     if (!in.is_open()) return false;
     const std::string want = Upper(Trim(icao));
     std::string line;
@@ -329,7 +367,7 @@ bool CifpProcedureDatabase::buildProcedure(const std::string& icao,
                                         double anchorLon, double& lat,
                                         double& lon) {
         std::vector<NavFix> fixes;
-        if (!nav_.resolve(std::vector<std::string>{fix}, anchorLat, anchorLon,
+        if (!nav_.resolveNative(std::vector<std::string>{fix}, anchorLat, anchorLon,
                           fixes) ||
             fixes.empty() || !fixes[0].valid) {
             return false;

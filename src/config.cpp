@@ -67,6 +67,9 @@ void Config::clampValues() {
     lnavXtkBlendNm = std::clamp(lnavXtkBlendNm, 0.5, 10.0);
     lnavTurnLeadFactor = std::clamp(lnavTurnLeadFactor, 0.5, 3.0);
     lnavFlybyRfLookaheadNm = std::clamp(lnavFlybyRfLookaheadNm, 0.0, 10.0);
+    lnavRfRadialLookaheadNm =
+        std::clamp(lnavRfRadialLookaheadNm, 0.05, 2.0);
+    lnavRfRollLeadSec = std::clamp(lnavRfRollLeadSec, 0.0, 20.0);
     lnavMaxBankDeg = std::clamp(lnavMaxBankDeg, 10.0, 35.0);
     lnavTurnBankDeg = std::clamp(lnavTurnBankDeg, 5.0, 35.0);
     lnavTurnBankLowKts = std::clamp(lnavTurnBankLowKts, 60.0, 400.0);
@@ -196,6 +199,9 @@ bool Config::load(const std::string& path) {
         else if (key == "lnav_turn_fd_roll_in_lag_sec") { if (parseDouble(value, d)) lnavTurnFdRollInLagSec = d; }
         else if (key == "lnav_turn_shallow_lead_factor") { if (parseDouble(value, d)) lnavTurnShallowLeadFactor = d; }
         else if (key == "lnav_flyby_rf_lookahead_nm") { if (parseDouble(value, d)) lnavFlybyRfLookaheadNm = d; }
+        else if (key == "lnav_rf_radial_lookahead_nm") { if (parseDouble(value, d)) lnavRfRadialLookaheadNm = d; }
+        else if (key == "lnav_rf_roll_lead_sec") { if (parseDouble(value, d)) lnavRfRollLeadSec = d; }
+        else if (key == "lnav_rf_direct_roll") { if (parseBool(value, b)) lnavRfDirectRoll = b; }
         else if (key == "lnav_max_bank_deg") { if (parseDouble(value, d)) lnavMaxBankDeg = d; }
         else if (key == "lnav_turn_bank_deg") { if (parseDouble(value, d)) lnavTurnBankDeg = d; }
         else if (key == "lnav_turn_bank_low_kt") { if (parseDouble(value, d)) lnavTurnBankLowKts = d; }
@@ -341,6 +347,9 @@ bool Config::save(const std::string& path) const {
     out << "lnav_turn_fd_roll_in_lag_sec=" << lnavTurnFdRollInLagSec << "\n";
     out << "lnav_turn_shallow_lead_factor=" << lnavTurnShallowLeadFactor << "\n";
     out << "lnav_flyby_rf_lookahead_nm=" << lnavFlybyRfLookaheadNm << "\n";
+    out << "lnav_rf_radial_lookahead_nm=" << lnavRfRadialLookaheadNm << "\n";
+    out << "lnav_rf_roll_lead_sec=" << lnavRfRollLeadSec << "\n";
+    out << "lnav_rf_direct_roll=" << (lnavRfDirectRoll ? 1 : 0) << "\n";
     out << "lnav_max_bank_deg=" << lnavMaxBankDeg << "\n";
     out << "lnav_turn_bank_deg=" << lnavTurnBankDeg << "\n";
     out << "lnav_turn_bank_low_kt=" << lnavTurnBankLowKts << "\n";

@@ -211,6 +211,38 @@ inline bool ActiveFixReached(const RouteSnapshot& route, int idx, double lat, do
     const RouteLeg* leg = route.leg(idx);
     const bool isRf = leg && leg->rfArc && leg->rfTurn != 0 &&
                       leg->rfRadiusNm > 0.3 && leg->rfTotalSweptDeg > 5.0;
+
+    // The current fix is the entry fix of the NEXT RF arc (current leg is
+    // not itself an RF arc).  FF757 page 1
+    // sequences to that arc as the FMS turns onto it, but for an ordinary
+    // fly-by this gate deliberately holds the old fix until the turn is
+    // essentially flown (the overflown test below needs > 1.5 NM past the
+    // fix).  Applied to an RF entry that is ~20 s too late at 230 kt: the
+    // arc's bank has to start AT its tangent entry, and waiting until 1.5 NM
+    // past the fix means the aircraft is already ~7 deg around the circle
+    // with wings level.  LR330's UpdateTrack advances at its fix (remain <
+    // 0.12 NM) and then flies the RF arc from radial 0; its RF entry rule
+    // also forbids the generic chord fly-by.  Here the page/anchor source
+    // only names the RF exit after the FMS has already sequenced, so release
+    // the old entry fix immediately; guidance's own RF capture gate still
+    // decides when the circle is actually engaged (and its rfLeadIn keeps
+    // the aircraft on the inbound tangent line before that).
+    // Live 1.2.93 flight 2026-12-22: the page had LS985 at line 2048, but
+    // ActiveFixReached held LS983 until line 2060; the first RF frame was at
+    // arc=7.5 deg, already 0.13 NM outside, and rerr grew to 0.41 NM.
+    // CRITICAL: do NOT apply this rule when the active leg is itself an RF
+    // arc.  There `cur` is the arc's EXIT fix; the active arc must be flown
+    // to its exit radial, and only `isRf && WaypointBehind` may release it.
+    // Applying the special case unconditionally let 1.2.95 leave the
+    // LS608->LS610 arc at arc 13.2/18.4 and switch to LS610->LS614 early
+    // (1.2.95 flight line 1203), corrupting the next arc's entry bank.
+    const RouteLeg* nextLeg = route.leg(idx + 1);
+    if (!isRf && nextLeg && nextLeg->rfArc && nextLeg->rfTurn != 0 &&
+        nextLeg->rfRadiusNm > 0.3 && nextLeg->rfTotalSweptDeg > 5.0 &&
+        (nextLeg->firstWpt == idx || nextLeg->rfEntryWpt == idx)) {
+        return true;
+    }
+
     // An RF arc is a circle, so use its own swept-radial progress (which is
     // what WaypointBehind() does for RF legs) instead of any chord projection.
     if (isRf && WaypointBehind(route, idx, lat, lon)) return true;

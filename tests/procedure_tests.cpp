@@ -2,6 +2,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -120,6 +122,53 @@ int main() {
     Procedure missing;
     CHECK(!CifpProcedureDatabase::ParseCifpSidLines({}, "ZULS").size(),
           "empty CIFP input yields no procedure");
+
+    // 1.2.97 +navpaths: CifpProcedureDatabase airport resolution must also
+    // read the standard GNS430 navdata directory, matching the CIFP loader.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root =
+            fs::temp_directory_path() / "lvnv_proc_gns430_path_test";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root / "Custom Data/GNS430/navdata", ec);
+        {
+            std::ofstream f(root / "Custom Data/GNS430/navdata/Airports.txt");
+            f << "A,ZGNS,KONGGAR,30.0,120.0\n";
+        }
+        CifpProcedureDatabase db;
+        db.setRootPath(root.string() + "/");
+        std::string icao;
+        double lat = 0.0, lon = 0.0;
+        CHECK(db.nearestAirport(30.001, 120.001, 5.0, icao, lat, lon) &&
+                  icao == "ZGNS",
+              "CifpProcedureDatabase nearestAirport reads GNS430 Airports.txt");
+        fs::remove_all(root, ec);
+    }
+
+    // 1.2.100: native earth_aptmeta.dat is preferred for CIFP airport
+    // coordinates; a GNS430 Airports.txt entry must not override it.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root =
+            fs::temp_directory_path() / "lvnv_proc_native_aptmeta_test";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root / "Custom Data", ec);
+        {
+            std::ofstream f(root / "Custom Data/earth_aptmeta.dat");
+            f << "ZNAT ZU 50.5 60.5 1000 C 0 0 10000 FL180\n";
+        }
+        CifpProcedureDatabase db;
+        db.setRootPath(root.string() + "/");
+        std::string icao;
+        double lat = 0.0, lon = 0.0;
+        CHECK(db.nearestAirport(50.501, 60.501, 5.0, icao, lat, lon) &&
+                  icao == "ZNAT" && std::abs(lat - 50.5) < 1e-6 &&
+                  std::abs(lon - 60.5) < 1e-6,
+              "CifpProcedureDatabase nearestAirport prefers native earth_aptmeta.dat");
+        fs::remove_all(root, ec);
+    }
 
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -11,7 +11,10 @@
 #include "geo.h"
 #include "guidance.h"
 #include "log.h"
+#include "lr330/shadow_route.h"
 #include "navdata_cycle.h"
+#include "nav_paths.h"
+#include "rf_bank.h"
 #include "route_reader.h"
 #include "rudder_controller.h"
 #include "version.h"
@@ -131,9 +134,13 @@ void LoadNavdataCycle() {
         const char* label;
     };
     const Candidate candidates[] = {
+        // 1.2.101: display the native CIFP dataset the plugin actually uses for
+        // RF geometry and coordinates.  The old order showed the separate
+        // FF757 GNS430/STSFF cycle even while every RF was CIFP/native.
+        {"Custom Data/cycle_info.txt", "CIFP native"},
+        {"Resources/default data/cycle_info.txt", "CIFP default"},
         {"Custom Data/STSFF/navdata/cycle_info.txt", "FF757 STSFF"},
-        {"Custom Data/cycle_info.txt", "Custom Data"},
-        {"Resources/default data/cycle_info.txt", "default"},
+        {"Custom Data/GNS430/navdata/cycle_info.txt", "GNS430"},
     };
     const std::string root = SystemPath();
     for (const Candidate& c : candidates) {
@@ -373,6 +380,18 @@ double g_lastBankTrackMag = 0.0;
 bool g_bankCourseTrendInit = false;
 double g_lastBankDesiredCourseMag = 0.0;
 bool g_bankFeedForwardUsed = false;
+// Dedicated FF757 RF bank law and end-of-arc bridge (rf_bank.h).  The physical
+// identity of the last arc is independent of the CDU leg index so a rescan
+// cannot drop the bridge while the same physical arc is still being tracked.
+RfBankRuntime g_rfBank;
+RfBankDebug g_rfDebug;
+RfArcIdentity g_rfArcId;
+bool g_rfArcRemembered = false;
+bool g_rfExitBridge = false;
+// 1.2.127: one-shot roll-in latch for the 1.2.118 inside guard.  Set once the
+// wings have reached the nominal arc bank on the current arc; reset whenever
+// the tracked physical arc changes (see ComputeBankTarget).
+bool g_rfRollInDone = false;
 // Effective segmented mid-arc kTrack (0 when not in the mid-arc branch), for
 // the servo log: verifies that the entry gain stays low until the track lead
 // has closed.
@@ -1257,7 +1276,10 @@ float ReadFdRollBaseline() {
     return chosen;
 }
 
+void ReleaseRfDirectRoll();
+
 void ClearRollOverride() {
+    ReleaseRfDirectRoll();
     if (g_ownRollOverride && g_refs.overrideRoll && g_refs.overrideRollWritable) {
         XPLMSetDatai(g_refs.overrideRoll, 0);
     }
@@ -1273,6 +1295,12 @@ void ClearRollOverride() {
     g_bankCourseTrendInit = false;
     g_lastBankDesiredCourseMag = 0.0;
     g_bankFeedForwardUsed = false;
+    g_rfBank.reset();
+    g_rfDebug = RfBankDebug{};
+    g_rfArcId = RfArcIdentity{};
+    g_rfArcRemembered = false;
+    g_rfExitBridge = false;
+    g_rfRollInDone = false;
     g_rollLastOut = 0.0;
     g_rollWriteCount = 0;
     g_lastCockpit2RollOut = 1.0e9f;
@@ -1492,7 +1520,35 @@ bool WriteFdRoll(double correctionDeg, double dt) {
 // right for a fly-by corner starved it.  Live 12-04 06:3x, 0.5 NM inside:
 // 0.42 * 26 deg wanted 11 deg of extra bank and got 4, so the aircraft needed
 // 30 s to come back.  The term fades out with the error, so it cannot wind up.
+// 1.2.117: user selected 6 deg capture trim again, now with the faster
+// lnav_bank_rate_deg_s=8 FD slew retained from 1.2.116.
+// 1.2.127: back to 10 deg.  On the 1.2.126 flight rtc sat on the +/-6.0 clamp
+// on nearly every RF frame (leg 1: rerr -0.12/-0.13 NM for the whole arc), so
+// the capture drive could never ask for more than 6 deg of bank change and a
+// 0.13 NM error could not close.  10 deg is also what RfBankTuning defaults to
+// and what tests/rf_bank_tests.cpp closes its loops with, so the shipped law
+// now matches the tested one.  The reverse-bank cap in rf_bank.h still bounds
+// an inside correction at 8 deg against the turn.
 constexpr double kRfCaptureTrimMaxDeg = 10.0;
+
+// RF radial capture floor.  The generic arc loop uses lnav_bank_arc_radial_*
+// (8 deg/NM, 6 deg ceiling), which on an RF arc adds only ~1 deg at the
+// 0.13 NM errors seen in the 1.2.126 flight.  RF gets its own floor so the
+// dedicated law keeps enough authority without changing the fly-by arc
+// behaviour that shares the same config keys.  A cfg value above the floor
+// still wins.
+constexpr double kRfRadialGainFloorDegPerNm = 14.0;
+constexpr double kRfRadialMaxFloorDeg = 8.0;
+
+// 1.2.118 guarded the whole arc with a level test on the wings, so it
+// re-armed every time the RF law shallowed the bank to close an inside error:
+// as soon as the wings fell more than 2 deg below nominal the guard pinned the
+// command back at nominal.  1.2.126 flight, leg 1: rerr held at -0.12/-0.13 NM
+// for the entire arc while bankCmd alternated between the nominal -12.7 and
+// the RF law's -5.7 (guard 14/20 frames).  The guard only ever protected the
+// roll-IN, so it becomes a one-shot latch: active until the wings first reach
+// the nominal arc bank on this arc, and only inside an entry window of arc.
+constexpr double kRfInsideGuardEntryArcDeg = 25.0;
 
 // ---- LNAV 核心：转弯坡度目标（fly-by 弧 / FD 主导转弯律 / 改出）----
 // 改 VNAV 不要进这个函数。
@@ -1507,6 +1563,218 @@ double ComputeBankTarget(double dt) {
         g_lnav.flybyArcActive, dt, g_config.lnavBankPostArcXtkSuppressSec);
     const double trackMag =
         magneticFromTrue(g_state.trackTrueDeg, g_state.magVarDeg);
+
+    // ---- dedicated RF bank law (rf_bank.h, reference: LR330 RF) ----------
+    // The generic gate below is useful for fly-by corners, but on an RF arc
+    // dropping feed-forward removed the radial capture and let an inside error
+    // grow.  The dedicated law keeps both the rotated-target track trim and a
+    // damped radial term active, with FF757-specific bounds against the slow
+    // roll response (see rf_bank.h and tests/rf_bank_tests.cpp).
+    g_rfDebug = RfBankDebug{};
+    g_rfExitBridge = false;
+    const RouteSnapshot& rfRoute = g_routeReader.route();
+    const RfArcIdentity rfTrackedId =
+        RfArcIdentityFromLeg(rfRoute, g_lnav.activeLeg);
+
+    // ---- RF entry pre-roll -------------------------------------------------
+    // While the active RF leg is still on its inbound lead-in, ramp toward the
+    // arc's required bank before the tangent entry.  Reuse the same FD-lead
+    // bank law that the FF757 fly-by lead window uses: schedule/hold plus a
+    // same-sign intercept term, then limit bar lead to max_lead_deg.  Without
+    // this, a 375 kt R6 entry rolled from level only after crossing the arc
+    // and ran 0.48 NM outside (1.2.95 flight, LS610->LS614).
+    // +rfswing+rfentryidx+rfinsidefloor: a reversal swing blends the arc's own law with the successor's
+    // bank instead of replacing it (see the RF branch below), so it must not
+    // be handled as an entry pre-roll.
+    const bool rfReversalSwing =
+        g_lnav.rfPreRollValid && g_lnav.rfPreRollBlend > 0.0;
+
+    if (g_lnav.rfPreRollValid && !rfReversalSwing &&
+        g_config.lnavRfRollLeadSec > 0.0) {
+        const double actualRoll = RdF(g_refs.rollAngleDeg, 0.0);
+        const double trackErr =
+            normalize180(g_lnav.desiredCourseMagDeg - trackMag);
+        double bank = FdTurnLeadBankDeg(
+            g_lnav.rfPreRollWeight, g_lnav.rfPreRollBankDeg, actualRoll,
+            trackErr, g_config.lnavBankKTrack, g_config.lnavBankMaxDeg,
+            kFdTurnLeadInterceptMaxDeg);
+        if (g_config.lnavTurnFdMaxLeadDeg > 0.0) {
+            bank = FdTurnLeadLimitDeg(bank,
+                                      std::isfinite(actualRoll) ? actualRoll : bank,
+                                      g_config.lnavTurnFdMaxLeadDeg);
+        }
+        g_bankFeedForwardUsed = true;
+        g_rfDebug.feedForwardUsed = true;
+        g_rfBank.radialRateInit = false;
+        g_rfBank.lastRadialErrNm = 0.0;
+        g_rfRollInDone = false;   // a new arc entry re-arms the inside guard
+        s_arcRateInit = false;
+        s_lastArcRadialErr = 0.0;
+        g_bankDampInit = false;
+        g_bankFilterInit = false;
+        g_bankCourseTrendInit = false;
+        g_lastBankKTrackMid = 0.0;
+        return bank;
+    }
+
+    if (g_lnav.turnBankValid && g_lnav.source == "RF ARC") {
+        if (RfArcIdentityValid(rfTrackedId) &&
+            !RfArcIdentitySame(rfTrackedId, g_rfArcId)) {
+            g_rfBank.reset();   // entering / advancing to a different arc
+            g_rfRollInDone = false;
+        }
+        if (RfArcIdentityValid(rfTrackedId)) {
+            g_rfArcId = rfTrackedId;
+            g_rfArcRemembered = true;
+        }
+        RfBankTuning tuning;
+        tuning.captureTrimMaxDeg = kRfCaptureTrimMaxDeg;
+        tuning.radialGainDegPerNm =
+            std::max(g_config.lnavBankArcRadialGain, kRfRadialGainFloorDegPerNm);
+        tuning.radialDampDegPerNmPerSec = g_config.lnavBankArcRadialDamp;
+        tuning.radialMaxDeg =
+            std::max(g_config.lnavBankArcRadialMaxDeg, kRfRadialMaxFloorDeg);
+        double rfBank = RfBankTargetDeg(
+            g_lnav, trackMag, g_config.lnavBankKTrack,
+            g_config.lnavBankMaxDeg, dt, tuning, g_rfBank, &g_rfDebug);
+        // 1.2.118: at the LS606 handoff the new RF reports tiny inside error
+        // (-0.15 NM) while the aircraft still carries the old arc's rollout
+        // bank (~12 deg vs 25.6 needed).  The bounded inside trim then kept
+        // bank at 11-13 deg for the first 20 deg of LS606->LS608, widening the
+        // path to +0.25 NM before max bank could recover.  When radial error
+        // is inside but actual bank is still clearly below the nominal arc
+        // bank, do not let inside trim cut below nominal: allow nominal bank
+        // (and any outside correction) so the slow roll catches the circle.
+        //
+        // 1.2.127: that test was a LEVEL test, so it re-armed for the whole
+        // arc.  Every time the RF law shallowed the bank to close an inside
+        // error the wings fell more than 2 deg below nominal and the guard
+        // pinned the command back at nominal: 1.2.126 leg 1 held rerr at
+        // -0.12/-0.13 NM for the entire arc while bankCmd flipped between the
+        // nominal -12.7 and the law's -5.7.  The guard only ever protected the
+        // roll-IN, so it is now a one-shot latch: it stops for good once the
+        // wings have reached the nominal bank on this arc, and it is confined
+        // to the first kRfInsideGuardEntryArcDeg of arc.
+        const double rfNominal = clampd(g_lnav.turnBankDeg,
+                                        -g_config.lnavBankMaxDeg,
+                                        g_config.lnavBankMaxDeg);
+        const double actualRoll = RdF(g_refs.rollAngleDeg, NAN);
+        const bool inEntryWindow = g_lnav.turnArcDeg < kRfInsideGuardEntryArcDeg;
+        if (std::isfinite(actualRoll)) {
+            if (rfNominal > 0.0 && actualRoll >= rfNominal - 2.0) {
+                g_rfRollInDone = true;
+            } else if (rfNominal < 0.0 && actualRoll <= rfNominal + 2.0) {
+                g_rfRollInDone = true;
+            }
+        }
+        if (!g_rfRollInDone && inEntryWindow &&
+            g_lnav.turnRadialErrNm < -0.02 && rfNominal > 0.0 &&
+            actualRoll >= 0.0 && actualRoll < rfNominal - 2.0) {
+            rfBank = std::max(rfBank, rfNominal);
+        } else if (!g_rfRollInDone && inEntryWindow &&
+                   g_lnav.turnRadialErrNm < -0.02 && rfNominal < 0.0 &&
+                   actualRoll <= 0.0 && actualRoll > rfNominal + 2.0) {
+            rfBank = std::min(rfBank, rfNominal);
+        }
+        // Dedicated RF guidance must not trip BankLegHold's "feed-forward
+        // lost" freeze; its own bounded reverse cap is the safety guard.
+        g_bankFeedForwardUsed = true;
+        // Stop the generic arc branch inheriting RF radial-rate memory and
+        // stop the generic trend state comparing a later course with the arc.
+        if (rfReversalSwing && g_config.lnavRfRollLeadSec > 0.0) {
+            // +rfswing+rfentryidx+rfinsidefloor: first half of a tangent-continuous reversal.  The arc's
+            // own law (radial capture included) fades into the successor's
+            // bank, so the swing is centred on the junction instead of being
+            // completed before it; the FD lead limit keeps the wings moving at
+            // the rate the half-window assumed.
+            const double blend = clampd(g_lnav.rfPreRollBlend, 0.0, 1.0);
+            rfBank = (1.0 - blend) * rfBank + blend * g_lnav.rfPreRollBankDeg;
+            const double swingRoll = RdF(g_refs.rollAngleDeg, NAN);
+            if (g_config.lnavTurnFdMaxLeadDeg > 0.0 &&
+                std::isfinite(swingRoll)) {
+                rfBank = FdTurnLeadLimitDeg(rfBank, swingRoll,
+                                            g_config.lnavTurnFdMaxLeadDeg);
+            }
+        }
+        s_arcRateInit = false;
+        s_lastArcRadialErr = 0.0;
+        g_bankDampInit = false;
+        g_bankFilterInit = false;
+        g_bankCourseTrendInit = false;
+        g_lastBankKTrackMid = 0.0;
+        return rfBank;
+    }
+
+    // +rfswing+rfentryidx+rfinsidefloor: the FMS sequenced into the successor arc before the junction.
+    // Guidance publishes the swing itself (blend 1): it owns the bank until the
+    // successor's RF law takes over at the entry radial.  Without this the
+    // sequenced frames fell back to the straight-leg law, which on a chained
+    // arc steers a chord and turned the aircraft into the next arc early.
+    if (rfReversalSwing && g_config.lnavRfRollLeadSec > 0.0) {
+        double swingBank = g_lnav.rfPreRollBankDeg;
+        const double swingRoll = RdF(g_refs.rollAngleDeg, NAN);
+        if (g_config.lnavTurnFdMaxLeadDeg > 0.0 && std::isfinite(swingRoll)) {
+            swingBank = FdTurnLeadLimitDeg(swingBank, swingRoll,
+                                           g_config.lnavTurnFdMaxLeadDeg);
+        }
+        g_bankFeedForwardUsed = true;
+        g_rfDebug.feedForwardUsed = true;
+        g_rfBank.radialRateInit = false;
+        g_rfBank.lastRadialErrNm = 0.0;
+        s_arcRateInit = false;
+        s_lastArcRadialErr = 0.0;
+        g_bankDampInit = false;
+        g_bankFilterInit = false;
+        g_bankCourseTrendInit = false;
+        g_lastBankKTrackMid = 0.0;
+        return swingBank;
+    }
+
+    // ---- RF exit bridge ---------------------------------------------------
+    // guidance stops reporting RF ARC at its radial-end threshold while the
+    // FMS/CDU can still hold the same physical arc active.  Without the bridge
+    // the straight-leg/fly-by law rebuilds a synthetic corner from the exit
+    // chord and can demand full opposite bank.  Hold the exit tangent, capped,
+    // until the tracked physical identity actually changes (or the CDU
+    // sequences).  The identity, not the leg index, survives rescans.
+    if (RfExitBridgeActive(g_lnav.source, g_rfArcRemembered,
+                           RfArcIdentityValid(rfTrackedId), g_rfArcId,
+                           rfTrackedId)) {
+        const RouteLeg* arcLeg = rfRoute.leg(g_lnav.activeLeg);
+        if (arcLeg) {
+            const bool followArc =
+                NextLegContinuesArc(rfRoute, g_lnav.activeLeg);
+            const double exitCourse = magneticFromTrue(
+                RfLegExitTangentTrueDeg(*arcLeg), g_state.magVarDeg);
+            const double liveTangent =
+                followArc ? magneticFromTrue(
+                                RfLegTangentTrueDegAt(*arcLeg, g_state.lat,
+                                                      g_state.lon),
+                                g_state.magVarDeg)
+                          : exitCourse;
+            const double bridgeBank = RfExitBridgeBankDeg(
+                RfExitBridgeRefCourseMagDeg(exitCourse, liveTangent, followArc),
+                trackMag, g_config.lnavBankKTrack, kRfCaptureTrimMaxDeg,
+                followArc);
+            g_rfExitBridge = true;
+            g_rfDebug.feedForwardUsed = true;
+            g_rfDebug.trackTrimDeg = bridgeBank;
+            g_bankFeedForwardUsed = true;
+            g_rfBank.radialRateInit = false;
+            g_rfBank.lastRadialErrNm = 0.0;
+            s_arcRateInit = false;
+            s_lastArcRadialErr = 0.0;
+            g_bankDampInit = false;
+            g_bankFilterInit = false;
+            g_bankCourseTrendInit = false;
+            g_lastBankKTrackMid = 0.0;
+            return bridgeBank;
+        }
+    }
+    // Not on an RF arc or its exit bridge: the next RF frame re-anchors the
+    // radial-rate estimate.  Remember g_rfArcId across rescans / short gaps.
+    g_rfBank.radialRateInit = false;
+    g_rfBank.lastRadialErrNm = 0.0;
 
     // Feed-forward direction consistency.  On an RF arc the resolved turn
     // direction can disagree with the target-course trend (seen at IDBON:
@@ -1752,6 +2020,115 @@ double ComputeBankTarget(double dt) {
     return clampd(bank, -g_config.lnavBankMaxDeg, g_config.lnavBankMaxDeg);
 }
 
+// 1.2.119 experimental RF roll-axis takeover.  override_autopilot is global
+// (all axes): hold the pre-takeover pitch/heading servo values and restore
+// every saved override on release.  No direct roll is written outside RF ARC.
+namespace {
+XPLMDataRef g_rfDirectAutoOverride = nullptr;
+XPLMDataRef g_rfDirectServoRoll = nullptr;
+XPLMDataRef g_rfDirectServoPitch = nullptr;
+XPLMDataRef g_rfDirectServoHeading = nullptr;
+bool g_rfDirectActive = false;
+int g_rfDirectSavedAutoOverride = 0;
+float g_rfDirectSavedRoll = 0.0f;
+float g_rfDirectSavedPitch = 0.0f;
+float g_rfDirectSavedHeading = 0.0f;
+double g_rfDirectLastBank = 0.0;
+double g_rfDirectLastLog = -10.0;
+double g_rfDirectLastRatio = 0.0;
+
+bool EnsureRfDirectRefs() {
+    if (!g_rfDirectAutoOverride)
+        g_rfDirectAutoOverride = XPLMFindDataRef("sim/operation/override/override_autopilot");
+    if (!g_rfDirectServoRoll)
+        g_rfDirectServoRoll = XPLMFindDataRef("sim/joystick/servo_roll_ratio");
+    if (!g_rfDirectServoPitch)
+        g_rfDirectServoPitch = XPLMFindDataRef("sim/joystick/servo_pitch_ratio");
+    if (!g_rfDirectServoHeading)
+        g_rfDirectServoHeading = XPLMFindDataRef("sim/joystick/servo_heading_ratio");
+    return g_rfDirectAutoOverride && g_rfDirectServoRoll &&
+           g_rfDirectServoPitch && g_rfDirectServoHeading &&
+           XPLMCanWriteDataRef(g_rfDirectAutoOverride) &&
+           XPLMCanWriteDataRef(g_rfDirectServoRoll);
+}
+}  // namespace
+
+void ReleaseRfDirectRoll() {
+    if (!g_rfDirectActive) return;
+    if (g_rfDirectServoRoll) XPLMSetDataf(g_rfDirectServoRoll, g_rfDirectSavedRoll);
+    if (g_rfDirectServoPitch) XPLMSetDataf(g_rfDirectServoPitch, g_rfDirectSavedPitch);
+    if (g_rfDirectServoHeading) XPLMSetDataf(g_rfDirectServoHeading, g_rfDirectSavedHeading);
+    if (g_rfDirectAutoOverride)
+        XPLMSetDatai(g_rfDirectAutoOverride, g_rfDirectSavedAutoOverride);
+    g_rfDirectActive = false;
+}
+
+void WriteRfDirectRoll(double targetBankDeg, double dt) {
+    // 1.2.123: keep direct roll through the RF exit bridge/rollout.  Dropping
+    // override_autopilot the instant guidance stopped saying "RF ARC" handed
+    // roll back to the slow FD-only AP at exactly the tangent/rollout, and
+    // the aircraft flew wide after IDBON (1.2.122 log: source ROUTE active=9
+    // with bankCmd +1.6 while the arc still had 11 deg of rollout to fly).
+    if (!g_config.lnavRfDirectRoll ||
+        (g_lnav.source != "RF ARC" && !g_rfExitBridge) ||
+        !EnsureRfDirectRefs()) {
+        ReleaseRfDirectRoll();
+        return;
+    }
+    if (!g_rfDirectActive) {
+        g_rfDirectSavedAutoOverride = XPLMGetDatai(g_rfDirectAutoOverride);
+        g_rfDirectSavedRoll = XPLMGetDataf(g_rfDirectServoRoll);
+        g_rfDirectSavedPitch = XPLMGetDataf(g_rfDirectServoPitch);
+        g_rfDirectSavedHeading = XPLMGetDataf(g_rfDirectServoHeading);
+        g_rfDirectLastBank = RdF(g_refs.rollAngleDeg, targetBankDeg);
+        g_rfDirectLastRatio = 0.0;
+        // Hold the other two axes, then take the whole native AP brain.
+        XPLMSetDataf(g_rfDirectServoPitch, g_rfDirectSavedPitch);
+        XPLMSetDataf(g_rfDirectServoHeading, g_rfDirectSavedHeading);
+        XPLMSetDatai(g_rfDirectAutoOverride, 1);
+        g_rfDirectActive = true;
+        Logf("RF direct roll ON: saved override_autopilot=%d servo roll=%.4f pitch=%.4f heading=%.4f",
+             g_rfDirectSavedAutoOverride, g_rfDirectSavedRoll,
+             g_rfDirectSavedPitch, g_rfDirectSavedHeading);
+    }
+    const double actualBank = RdF(g_refs.rollAngleDeg, targetBankDeg);
+    const double bankRate = dt > 0.001 ? (actualBank - g_rfDirectLastBank) / dt : 0.0;
+    g_rfDirectLastBank = actualBank;
+    // Positive servo roll = right wing down.  Proportional bank error with a
+    // roll-rate brake; tightly limited because this is the first flight test.
+    // 1.2.125: user observes FD leading the aircraft by about 0.5 s on every
+    // reversal.  1.2.124 still pinned at 0.90 servo and spent most of the lag
+    // interval saturated.  Give full servo authority, raise P and shorten the
+    // low-pass (0.2 -> 0.08 s) to reduce that build-up delay; the slew limit
+    // remains as the anti-jitter guard.
+    // 1.2.126: the 1.2.124 log shows the classic stop-lag: target jumped
+    // -8.5 -> -5.9 while actual bank stayed near -8.7 and kept turning
+    // inside (rerr -0.45 -> -0.55).  With P now 0.14 a roll-rate damping of
+    // only 0.008*rate is negligible.  Raise it to 0.035 so the servo starts
+    // rolling back before the target is reached, preventing over-turn/overshoot.
+    const double rawRatio = clampd((targetBankDeg - actualBank) * 0.140 - bankRate * 0.035,
+                          -1.0, 1.0);
+    // 1.2.120 introduced this first-order low-pass; 1.2.125 shortens it to
+    // 0.08 s to cut reversal latency while still smoothing frame-rate spikes.
+    const double alpha = dt > 0.0 ? dt / (0.08 + dt) : 1.0;
+    const double filteredRatio =
+        g_rfDirectLastRatio + alpha * (rawRatio - g_rfDirectLastRatio);
+    const double maxSlew = 1.5 * std::max(dt, 0.001);
+    const double ratio = g_rfDirectLastRatio +
+            clampd(filteredRatio - g_rfDirectLastRatio, -maxSlew, maxSlew);
+    g_rfDirectLastRatio = ratio;
+    XPLMSetDataf(g_rfDirectServoPitch, g_rfDirectSavedPitch);
+    XPLMSetDataf(g_rfDirectServoHeading, g_rfDirectSavedHeading);
+    XPLMSetDataf(g_rfDirectServoRoll, static_cast<float>(ratio));
+    const double now = XPLMGetElapsedTime();
+    if (now - g_rfDirectLastLog >= 1.0) {
+        g_rfDirectLastLog = now;
+        Logf("RF direct roll: target=%+.1f actual=%+.1f rate=%+.1f servo=%+.3f overrideAP=%d servoOut=%+.3f",
+             targetBankDeg, actualBank, bankRate, ratio,
+             XPLMGetDatai(g_rfDirectAutoOverride), RdF(g_rfDirectServoRoll, NAN));
+    }
+}
+
 bool WriteBankDirect(double bankDeg, double dt) {
     if (!g_refs.fdRollLegacy || !g_refs.fdRollLegacyWritable) {
         g_lnav.note = "direct bank: legacy FD roll is not writable";
@@ -1807,6 +2184,7 @@ bool WriteBankDirect(double bankDeg, double dt) {
     g_lastLegacyRollCorrection = out;
     g_bankDirectLastOut = out;
     g_lastBankDirectCmd = bankDeg;
+    WriteRfDirectRoll(out, dt);
     ++g_rollWriteCount;
     return true;
 }
@@ -2039,6 +2417,17 @@ void LogRouteSnapshot(const RouteSnapshot& r) {
     Logf("activeId=%s nextId=%s",
          r.activeId.empty() ? "-" : r.activeId.c_str(),
          r.nextId.empty() ? "-" : r.nextId.c_str());
+    {
+        // 1.2.107 LR330 migration phase 2: read-only shadow view.  This does
+        // not feed guidance or sequencing; it lets the next flight log show
+        // how the LR330 alternating book maps the live FF757 snapshot.
+        const a333::ShadowRoute shadow = a333::BuildShadowRoute(r);
+        Logf("lr330 shadow: usable=%d rows=%zu activeWptRow=%d activeLegRow=%d "
+             "activeLegRf=%d nextLegRf=%d",
+             shadow.usable ? 1 : 0, shadow.rows.size(), shadow.activeWptRow,
+             shadow.activeLegRow, shadow.activeLegRf ? 1 : 0,
+             shadow.nextLegRf ? 1 : 0);
+    }
     Logf("---- FF757 route end ----");
 }
 
@@ -2817,6 +3206,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
             ClearNavHeadingOverride();
             ClearRudderOverride();
             g_guidance.reset();
+            g_routeReader.resetRfAdvanceLatch();
             g_lastVsFpm = 0.0;
             g_vsAccel = 0.0;
             g_status.navWritten = false;
@@ -2855,6 +3245,10 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
         // 横向（LNAV，冻结）与纵向（VNAV，可改）各自求解，互不调用；
         // 两边共用的是航线快照、配置和飞机状态，只读。
         g_lnav = g_guidance.computeLnav(g_state, g_routeReader.route(), g_cdi, g_config);
+        g_routeReader.observeRfAdvance(
+            g_state.lat, g_state.lon, g_cdi.distanceNm, g_cdi.courseMagDeg,
+            g_lnav.active, g_lnav.flybyArcActive, g_lnav.turnProgress,
+            g_lnav.source);
         g_vnav = g_guidance.computeVnav(g_state, g_routeReader.route(), g_config, dt);
 
         bool navWritten = false;
@@ -3047,9 +3441,10 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
             Logf("LNAV servo: src=%s track=%.1f base=%.1f course=%.1f "
                  "xtk=%+.2f dist=%.1f corr=%+.2f cmd=%.1f prev=%.1f "
                  "damp=%+.2f l1=%+.2f ovr=%d fmsDot=%+.3f turn=%.0f "
-                 "bank=%+.1f bankCmd=%+.1f fd=%+.1f tb=%d/%.1f ff=%d tz=%d rem=%.1f tan=%.1f arc=%.1f rerr=%+.2f cdi=%+.2f "
+                 "bank=%+.1f bankCmd=%+.1f fd=%+.1f fdOut=%+.1f tb=%d/%.1f ff=%d tz=%d rem=%.1f tan=%.1f arc=%.1f rerr=%+.2f cdi=%+.2f "
                  "w=%.2f tot=%.1f ro=%d rt=%.1f km=%.2f "
-                 "active=%d next=%d leg=%d ref=%d net=%d",
+                 "active=%d next=%d leg=%d ref=%d net=%d "
+                 "rfu=%d rtc=%+.1f rrc=%+.1f rfx=%d rfp=%.2f",
                  g_lnav.source.c_str(), trackMag, g_lnav.baseCourseMagDeg,
                  g_lnav.desiredCourseMagDeg, g_lnav.xtkNm, g_lnav.distanceNm,
                  g_lnav.correctionDeg, g_lastNavSteerCmd,
@@ -3057,7 +3452,7 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  g_state.lnavOverride ? 1 : 0,
                  RdF(g_refs.gpsHdefDot, NAN), g_lnav.turnProgress,
                  RdF(g_refs.rollAngleDeg, NAN), g_lastBankDirectCmd,
-                 g_bankDirectLastOut,
+                 RdF(g_refs.fdRollLegacy, NAN), g_bankDirectLastOut,
                  g_lnav.turnBankValid ? 1 : 0, g_lnav.turnBankDeg,
                  g_bankFeedForwardUsed ? 1 : 0,
                  g_lnav.turnZone, g_lnav.turnRemainNm, g_lnav.turnTangentNm,
@@ -3067,7 +3462,13 @@ float FlightLoopCallback(float elapsedSinceLastCall, float, int, void*) {
                  g_lnav.turnRollOut ? 1 : 0, g_lnav.turnRemainingDeg,
                  g_lastBankKTrackMid,
                  g_lnav.activeWpt, g_lnav.nextLeg, g_lnav.activeLeg,
-                 g_lnav.refusedLeg, g_lnav.xtkSafetyNetActive ? 1 : 0);
+                 g_lnav.refusedLeg, g_lnav.xtkSafetyNetActive ? 1 : 0,
+                 g_lnav.source == "RF ARC"
+                     ? 1
+                     : (g_bankFeedForwardUsed ? 1 : 0),
+                 g_rfDebug.trackTrimDeg, g_rfDebug.radialTrimDeg,
+                 g_rfExitBridge ? 1 : 0,
+                 g_lnav.rfPreRollValid ? g_lnav.rfPreRollWeight : 0.0);
         }
 
         bool pitchWritten = false;
@@ -3272,6 +3673,21 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc) {
         }
     } else {
         lvnv::Logf("navdata: cycle info not found (Custom Data/STSFF/navdata/cycle_info.txt)");
+    }
+    {
+        const std::string root = lvnv::SystemPath();
+        auto exists = [&root](const char* rel) {
+            std::error_code ec;
+            return std::filesystem::is_regular_file(root + rel, ec);
+        };
+        std::error_code ec;
+        const bool cifpDir =
+            std::filesystem::is_directory(root + "Custom Data/CIFP", ec);
+        lvnv::Logf("navdata paths: STSFF=%d GNS430=%d custom_earth_fix=%d CIFP=%d",
+                   exists("Custom Data/STSFF/navdata/Waypoints.txt") ? 1 : 0,
+                   exists("Custom Data/GNS430/navdata/Waypoints.txt") ? 1 : 0,
+                   exists("Custom Data/earth_fix.dat") ? 1 : 0,
+                   cifpDir ? 1 : 0);
     }
 
     lvnv::g_config.load(lvnv::ConfigPath());

@@ -1,5 +1,681 @@
 # Changelog
 
+## 1.3.0 — 2026-12-25 (RF radial look-ahead default 0.8 NM, clean version string)
+
+RF radial look-ahead `lnav_rf_radial_lookahead_nm` now defaults to 0.8 NM in code (clamp 0.05–2.0): a 0.05/0.07/0.15 NM radial error rotates the target about 3.6°/5.0°/10.6° and the ±30° clamp is not reached until 0.46 NM, so the correction stays proportional to the error. Version string is the clean `1.3.0` (no `-EXPERIMENT` tag chain). RF bank law, ±10° track trim, 8/8/6 radial loop, 8° reverse-bank cap and bank limits unchanged; `src/rf_bank.h` inside-correction floor stays band-limited (35% nominal ≤0.15 NM, fading to nothing at 0.35 NM, 8° reverse beyond). Host entry model (R6/375 kt, 8 s pre-roll) now uses the same 0.8 NM look-ahead as the plugin: 0.058 NM with pre-roll, 0.083 NM without; with-pre-roll assertion relaxed to ≤0.06 NM, no-pre-roll >0.05 NM kept.
+
+ctest 17/17, 1030 host checks 0 failures; win.xpl 3,910,427 B SHA256 `5FE0D265E6D4C78E02980F97571BAF0D3FB483FD77850A38F2D1CC6A7C9EA269`; not deployed; packages 1.3.0. Not flight-tested.
+
+## 1.2.111-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (RF advance corrected per-frame feedback)
+
+Replaced 1.2.110's inaccurate mapping (caller request treated as FMS sequence, busy hardcoded false, no useful latch). New adapter uses RouteSnapshot geometry for distToFix/nearFix/closest/arcFinished/signed remain, CDI distance>+1NM or course>15deg for fmsSequenced, guidance flybyArcActive/turnProgress/source for arcBusy/syntheticArcBusy. Plugin samples after computeLnav every frame via RouteReader::observeRfAdvance, updating DecideRfAdvance cross-frame ready latch even with no sequence request; refresh's LrClamp consumes the latched decision. Reset clears latch. FF757 parsing unchanged, no LR330 fpln.
+
+ctest17/17; win.xpl 3,898,616 B SHA256 `891B8ACEB7C73833236559A29E7984ECACAE1A90940871F137B86C45AB9CEF3D`; deployed; old1.2.110 kept. Packages1.2.111. Not flight-tested.
+
+## 1.2.110-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (RF advance live)
+
+Added `src/lr330/rf_advance_adapter.h`: maps FF757 RouteLeg/current position to LR330 DecideRfAdvance inputs and keeps a cross-frame ready latch per active leg. `cdu_reader.cpp` now routes its four RF clamp call sites through `LrClampAdvance` (geometry clamp first, then DecideRfAdvance for the active RF leg; no advance => hold current index). FF757 CDU parsing unchanged.
+
+ctest17/17; win.xpl 3,895,652 B SHA256 `7AEA4E21D298F6244960293254493089F8DF6ABE228AB2C37B6EB40289B0D6B8`; deployed; old1.2.109 saved. Packages1.2.110. Not flight-tested.
+
+## 1.2.109-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (LR330 merge/reanchor take over live CDU scans)
+
+Added `src/lr330/cdu_book_adapter.h` and tests: maps FF757 CduLeg destination
+list to LR330 alternating waypoint/leg rows with full CduLeg payload roundtrip,
+active context/candidates.  `CduRouteReader::finishScan()` now (complete scans
+with same-route cached book) first runs `PlanRouteBookMerge` +
+`ApplyRouteBookMerge` and `SelectReanchorWaypoint`; logs `LR330 book
+takeover: action=...`.  Old FF757 newFirstIdx/prepend heuristics only fallback
+if adapter produces no waypoint.  RF advance still uses existing radial guard /
+ClampAdvancePastRfArcs; DecideRfAdvance live takeover remains next step.  All
+CDU text parsing remains FF757's.
+
+ctest17/17. win.xpl 3,897,506 B SHA256
+`AFF87FC102F72BBD41F9B90F35D6922D5D312DCDFBC5AF3BDDEBAEC7DA4CCE6D`.
+Deployed; old1.2.108 `win.xpl.bak-1.2.108`; packages1.2.109/checksum.
+
+## 1.2.108-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (do not port LR330 FPLN parser)
+
+User correction: the LR330 `fpln.h` / A330 CDU page-text parser is not wanted;
+FF757's existing CDU/rteData/RouteSnapshot parsing must stay authoritative.
+Removed `src/lr330/fpln.h`, `tests/lr330_fpln_smoke_test.cpp` and the
+`757lvnv_lr330_fpln_smoke_tests` CMake target; added explicit guardrail in
+`src/lr330/README.md` and docs/LR330_LNAV_MIGRATION.md.  Retain pure LR330
+decision/geometry cores, read-only FF757 RouteSnapshot shadow adapter and the
+1.2.107 live `lr330 shadow:` diagnostic log.
+
+ctest **16/16**.  win.xpl 3,872,804 B, SHA256
+`AED9356EEC8A1105AB6DD64EDE375D38FFC4FFF0E01B49DBF2470884AC28ACE4`.
+Deployed; old 1.2.107 kept as `win.xpl.bak-1.2.107` and
+`backup/pre_no_lr330_fpln_1.2.108/`.  Packages 1.2.108; checksums
+`backup/757LVNAVPlus-1.2.108.sha256`.  Migration goal remains active.
+
+## 1.2.107-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (shadow route diagnostics live)
+
+Phase 2 read-only integration: `plugin.cpp::LogRouteSnapshot()` now calls
+`a333::BuildShadowRoute(r)` and appends to each route dump:
+`lr330 shadow: usable=… rows=… activeWptRow=… activeLegRow=… activeLegRf=… nextLegRf=…`.
+No guidance, sequencing or autopilot output consumes the shadow view yet; it
+exists solely for next-flight comparison with the live FF757 active index.
+
+ctest 17/17.  win.xpl 3,872,804 B, SHA256
+`E7C87738CD20DD24CB2CBAE497F82CFE21948A57A4BDE4772C27999EA3F3D8C2`.
+Deployed; old 1.2.106 kept as `win.xpl.bak-1.2.106` and
+`backup/pre_lr330_shadowlive_1.2.107/`.  Packages 1.2.107; checksums
+`backup/757LVNAVPlus-1.2.107.sha256`.  Migration goal active.
+
+## 1.2.106-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (RF shadow route adapter)
+
+Phase 2 start: added `src/lr330/shadow_route.h`, a read-only adapter that
+converts an FF757 RouteSnapshot into LR330-style alternating waypoint/leg
+rows with active waypoint/leg mapping and RF flag/radius, without XPLM or
+control changes.  `757lvnv_lr330_shadow_route_tests` verifies a two-leg
+RF snapshot and that the rows drive `PlanRouteBookMerge` (active subset keeps
+the old book).
+
+ctest **17/17**, win.xpl 3,867,006 B, SHA256
+`95CAEB0D9C4CAF664C0D9DB766610D6D13857D1FB6290A402EB0C45EF3EE803F`.
+Deployed; old 1.2.105 kept as `win.xpl.bak-1.2.105` and
+`backup/pre_lr330_shadow_1.2.106/`.  Packages 1.2.106; checksums
+`backup/757LVNAVPlus-1.2.106.sha256`.  Goal still active.
+
+## 1.2.105-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (LR330 FPLN parser staged)
+
+Added LR330 `fpln.h` verbatim under src/lr330 and a small host test derived
+from LR330's climb/descent page fixtures (T/C/T/D pseudo-fix filtering,
+SelectActiveByLegCourse active/next).  CTest `757lvnv_lr330_fpln_smoke_tests`
+passes.  Still reference/staging only; win.xpl behavior unchanged.
+
+ctest **16/16**.  win.xpl 3,867,006 B, SHA256
+`EBA0CC8D4CD03A3CF7013BC452515FC0AAD8BB6D99B718A1EB89D895C4144940`.
+Deployed; old 1.2.104 kept as `win.xpl.bak-1.2.104` and
+`backup/pre_lr330_fpln_1.2.105/`.  Packages 1.2.105; checksums
+`backup/757LVNAVPlus-1.2.105.sha256`.  Goal active.
+
+## 1.2.104-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (LR330 CIFP RF core staged)
+
+Staged LR330 `cifp_rf.h` and `cifp_rf.cpp` verbatim under `src/lr330/` and
+the original `cifp_rf_test.cpp` as tests/lr330_cifp_rf_test.cpp, built by
+CTest `757lvnv_lr330_cifp_rf`.  It passes the inline ZULS DEP28R fixture
+(4 arcs exact radii/turns/centres/sweeps) and the real local ZULS file lazy
+load/reset checks when given `E:/SteamLibrary/steamapps/common/X-Plane 12/`.
+This is reference/staging only; win.xpl behavior is unchanged.
+
+ctest **15/15**, original suites all green.  `win.xpl` 3,867,006 B, SHA256
+`FB5291E1B81AA94856C5063A7F16433166B3CE3FC0558305D0FF3FBED9D7DCBF`.
+Deployed after X-Plane exited; old 1.2.103 kept as `win.xpl.bak-1.2.103` and
+`backup/pre_lr330_cifprf_1.2.104/`.  Packages 1.2.104; checksums
+`backup/757LVNAVPlus-1.2.104.sha256`.  Migration goal remains active.
+
+## 1.2.103-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (LR330 flyby core staged)
+
+Continues migration phase 0: added LR330 `flyby_bank.h` verbatim under
+`src/lr330/` and its original `flyby_bank_test.cpp` as
+`tests/lr330_flyby_bank_test.cpp`.  It compiles against FF757 `guidance.h` and
+its original test passes as CTest `757lvnv_lr330_flyby_bank`.  Still not
+wired into `win.xpl`; flight behavior is unchanged from 1.2.101/1.2.102.
+
+ctest **14/14**, original suites all green.  `win.xpl` 3,867,006 B, SHA256
+`2E7B621B9A007B2901EC89C1CDF2D157245A97603B7E80F4D69520C11FFD4D45`.
+Deployed after X-Plane exited; old 1.2.102 as `win.xpl.bak-1.2.102` and
+`backup/pre_lr330_flyby_1.2.103/`.  Packages 1.2.103 win/src; checksums
+`backup/757LVNAVPlus-1.2.103.sha256`.  Full migration still active; see
+`docs/LR330_LNAV_MIGRATION.md` and HANDOFF §8.0bb.
+
+## 1.2.102-EXPERIMENT+…+cifpcoord+lr330stage — 2026-12-23 (LR330 LNAV migration phase 0)
+
+User authorized: “现在可以把LR那套LNAV全部移植了”.  This phase adds the first
+portable LR330 LNAV reference modules beside the current FF757 stack without
+changing flight behavior:
+
+- copied verbatim from read-only `E:\LR330 NAV plus\cpp\src` into `src/lr330/`:
+  `rf_advance.h`, `route_book_merge.h`, `route_reanchor.h`, `hold_logic.h`;
+- ported their original host tests as `tests/lr330_*_test.cpp`, built by three
+  new CTest targets (`757lvnv_lr330_rf_advance`, `_route_book_merge`,
+  `_route_reanchor`).  They are not linked into `win.xpl` yet.
+
+ctest **13/13**, original **1052 checks** all green, three LR330 suites pass.
+Version suffix `+lr330stage`; win.xpl 3,867,006 B, SHA256
+`79A6E8D95EBE2883B9369F458F8530A2AF36898C07C02C4278639459CFCEC3B0`.
+X-Plane exited; deployed and read back identical.  Old 1.2.101 kept as
+`win.xpl.bak-1.2.101` and `backup/pre_lr330stage_1.2.102/`.  Packages
+`757LVNAVPlus-win-1.2.102.zip` / `757LVNAVPlus-src-1.2.102.zip`; checksums
+`backup/757LVNAVPlus-1.2.102.sha256`.
+
+Remaining phases (FF757 route snapshot ↔ FplnBook adapter, live merge/reanchor/
+RF advance integration, DIR/HOLD/OFFSET, bank port, lnav.cpp state machine)
+are tracked in `docs/LR330_LNAV_MIGRATION.md` and HANDOFF §8.0bb.  This phase
+is groundwork, NOT completion of the full port.  Deployed, not flight-tested.
+
+## 1.2.101-EXPERIMENT+…+rftight+navpaths+cifpcoord — 2026-12-23 (fix unsorted native index; CIFP cycle display)
+
+1.2.100 flight evidence: `CIFP procedure: CIFP procedure build failed`, RF legs
+turned into bogus arcs (`leg5 R2.70 turn+1 sweep226.1 entry=LS606
+centre=29.35743/90.77692` instead of the correct ~130°/29.33203/90.80675), and
+the status window/ND showed `LNAV ACTIVE src=ROUTE` (native FMS arc).
+
+Root cause: `ensureNativeIndex()` populated `nativeIndex_` without sorting it,
+while `indexLookupNative()` used `std::lower_bound` (binary search requires
+ident order).  Wrong coordinates for LS016/etc corrupted RF centers, entry
+coordinates, sweep and CIFP procedure building.  Fix: sort nativeIndex_ by id
+after loading; add a regression test where earth_fix file order is non-lexical
+and `resolveNative(AAAT1)` must still resolve.  This was a lookup-index bug,
+not a data-source or RF-law change.
+
+Display: `LoadNavdataCycle()` now prefers native CIFP cycle:
+`Custom Data/cycle_info.txt` → `Resources/default data/cycle_info.txt` →
+FF757 STSFF → GNS430, labels `[CIFP native]` / `[CIFP default]`.  Status and
+startup log show the native CIFP cycle actually paired with the RF data.
+
+Tests: cifp 44→45; ctest 10/10; total **1052 checks, 0 failures**
+(683/12/27/27/48/45/64/54/25/67).  `win.xpl` 3,867,006 B, SHA256
+`E165A626D110E8F6F74EBE930431D2A37BA9B493E862B9A11719FB1BECF73348`;
+version suffix ends `+rftight+navpaths+cifpcoord`.  X-Plane exited; deployed
+and read back identical.  Replaced 1.2.100 kept as `win.xpl.bak-1.2.100` and
+`backup/pre_cifp_sort_1.2.101/installed_1.2.100_win.xpl`.  Packages
+`757LVNAVPlus-win-1.2.101.zip` / `757LVNAVPlus-src-1.2.101.zip`; checksums
+`backup/757LVNAVPlus-1.2.101.sha256`.  Deployed, not flight-tested.
+See HANDOFF §8.0ba.
+
+## 1.2.100-EXPERIMENT+…+rftight+navpaths+cifpcoord — 2026-12-22 (CIFP/native coordinate resolution, deployed)
+
+User: “坐标解析干脆也用CIFP吧”.  X-Plane CIFP `.dat` rows carry identifiers,
+turn/radius/center, but no fix lat/lon (only runway rows have coordinates), so
+the coordinate partner is the native X-Plane `earth_fix.dat` / `earth_aptmeta.dat`,
+not direct CIFP-row parsing and not GNS430.
+
+- `NavDatabase::resolveNative()` uses a separate index/cache containing ONLY
+  `Custom Data/earth_fix.dat` (fallback default earth_fix).  `addEarthFixRows`
+  now takes a destination vector.  `AnnotateRfArcs`, CIFP procedure resolution
+  and CIFP intercept pseudo-fix resolution use resolveNative; normal CDU route
+  ident lookup keeps its mixed index.
+- `CifpDatabase::loadAirports` and
+  `CifpProcedureDatabase::nearestAirport/airportLatLon` prefer native
+  `Custom Data/earth_aptmeta.dat` (fallback default), then legacy GNS430
+  Airports.txt only if no native file exists.
+- RF geometry/source remains CIFP-only as in 1.2.99.  GNS430/navpaths support
+  remains for cycle/route use but is no longer on the RF/CIFP coordinate path.
+- Tests: cifp 42→44 (`resolveNative` must choose native earth_fix over a
+  same-ident GNS430 waypoint and must not resolve a GNS-only waypoint),
+  procedure 26→27 (native earth_aptmeta preferred).  ctest 10/10, total
+  **1051 checks, 0 failures** (683/12/27/27/48/44/64/54/25/67).
+- `win.xpl` 3,864,354 B, SHA256
+  `BEE6CEFC3BDA07AE015AF7B7A2FC877C85FB1E8014C10406D88348BA047629BA`;
+  version suffix `+rftight+navpaths+cifpcoord`.  X-Plane exited; deployed and
+  read back identical.  Replaced 1.2.99 kept as `win.xpl.bak-1.2.99` and
+  `backup/pre_cifpcoord_1.2.100/installed_1.2.99_win.xpl`.
+  Packages `757LVNAVPlus-win-1.2.100.zip` / `757LVNAVPlus-src-1.2.100.zip`;
+  checksums `backup/757LVNAVPlus-1.2.100.sha256`.  Deployed, not flight-tested.
+  See HANDOFF §8.0az.
+
+## 1.2.99-EXPERIMENT+…+rfseq+rftight+navpaths — 2026-12-22 (LR330-based RF re-fix, deployed)
+
+After the user-requested 1.2.95 RF rollback in 1.2.98, the live flight again
+showed the LS608→LS610 short RF arc entering with the previous right-turn bank
+(+9.5°), then leaving RF via the exit bridge (`src=ROUTE rfx=1`) with only
+−1…−3° bank while `rerr` grew from −0.19 to **+0.56 NM**; ANP reached 2.07 NM.
+The screenshot `TRK102` is the subsequent right-bank recovery towards LXA
+(xtk −1.2…−1.4 NM).  CIFP was confirmed as the RF geometry source:
+`CIFP RF legs: leg1 LS608->LS610 R5.70 L 18`; the log startup showed v1.2.98 and
+`navdata paths: STSFF=1 GNS430=0 custom_earth_fix=1 CIFP=1`.
+
+User instruction: **RF数据全部用CIFP的**, then **使用LR330的项目逻辑重修复**.
+1.2.99 restores the LR330-derived `+rftight` stack from
+`backup/pre_rfrollback_1.2.98` (1.2.97 code): guidance.cpp/h, config.cpp/h,
+cdu_reader.cpp, sequencing.h, plugin.cpp and the four RF test files.  It gives
+the RF leg its independent bank loop derived from LR330, 0.18 NM RF radial
+look-ahead, 8 s entry pre-roll using `FdTurnLead*`, active-RF sequencing guards,
+and keeps the FF757 slow-roll bounded-trim / reverse-bank adaptation.  RF
+geometry remains CIFP-only: all `rfArc=true` producers are CIFP annotation /
+CIFP procedure builder; the legacy GNS430 `ffArcsForAirport` reader has no
+production caller.  GNS430/earth_fix supply point coordinates only.
+`+navpaths` is unchanged and retained.  Version ends `+rfseq+rftight+navpaths`.
+
+Clean rebuild was mandatory (restored files have old mtimes): ctest 10/10,
+**1048 checks, 0 failures** (guidance 683, bank 12, procedure 26,
+procedure_route 27, cdu 48, cifp 42, sequencing 64, rudder 54, rf_entry 25,
+rf_bank 67).  Host pre-roll model: R6/375 kt entry max 0.040 NM vs 0.059 without
+pre-roll.  Host test only; chained/reversed RF flights still need validation.
+
+`win.xpl` 3,701,830 B, SHA256
+`33F5DD1D48543246047E4FBE1B7B6D9DC6B3172DF6AE8B05B293C9FFAA7B2147`.
+X-Plane had exited, so 1.2.99 was deployed and the aircraft hash read back
+identical; 1.2.98 is `win.xpl.bak-1.2.98`, pre-change source
+`backup/pre_rf330_1.2.99`.  cfg RF keys restored: radial look-ahead 0.18,
+roll lead 8 s.  Packages `757LVNAVPlus-win-1.2.99.zip` /
+`757LVNAVPlus-src-1.2.99.zip`; checksums `backup/757LVNAVPlus-1.2.99.sha256`.
+See HANDOFF §8.0ay.  **Deployed, not flight-tested.**
+
+## 1.2.98-EXPERIMENT+…+rfseq+navpaths — 2026-12-22 (RF rollback, deployed, awaiting flight)
+
+User request: **RF回退1.2.95**.  RF lateral code/test baseline is restored
+exactly from `backup/pre_rftight_1.2.96` (1.2.95), removing all 1.2.96
+`+rftight` changes: `ActiveFixReached` current-RF guard, geometric-fallback RF
+clamp, 0.18 NM RF radial look-ahead, 8 s RF pre-roll/`rfp`, and the two config
+keys `lnav_rf_radial_lookahead_nm` / `lnav_rf_roll_lead_sec`.  The 1.2.95
+`+rfseq`, `+rfbank` and `+rudauth` remain.  Restored files: guidance.cpp/h,
+config.cpp/h, cdu_reader.cpp, sequencing.h, plugin.cpp RF hunks, and
+guidance/rf_entry/rf_bank/sequencing tests.  A clean rebuild was required
+because copied backup files have older timestamps; the first incremental build
+reused stale 1.2.96 objects and was discarded.
+
+The 1.2.97 `+navpaths` changes are retained in full (GNS430
+`Custom Data/GNS430/navdata/` fallback, FF757 STSFF preferred, custom
+`earth_fix.dat` before default, CIFP/procedure Airports.txt fallback, cycle
+`[GNS430]` and `navdata paths:` startup diagnostics).  Version suffix is
+`1.2.98-…+rfseq+navpaths` with no `+rftight`.
+
+**Tests:** ctest 10/10, **1025 checks, 0 failures**
+(683 / 12 / 26 / 27 / 48 / 42 / 62 / 54 / 9 / 62 in ctest order).  This is
+1.2.95's 1019 plus only the six navpaths checks; rf_entry 9, rf_bank 62,
+sequencing 62, guidance 683 are back at 1.2.95 values.  Host tests only.
+
+**Build/deployment:** `win.xpl` **3,698,025 B**, SHA256
+`5D8512D559D238ACD4A04B3BCBACEC9D7A139C3B291344E06BDEAF0176C26D65`.
+Build at 18:1x while X-Plane PID 60200 was still running; after it exited at
+18:2x the binary was deployed and its SHA read back identical.  The aircraft
+now has 1.2.98; replaced 1.2.96 is in `win.xpl.bak-1.2.96` and
+`backup/pre_rfrollback_1.2.98/installed_1.2.96_win.xpl`.  The two obsolete cfg
+keys were removed.  Backup of the superseded
+1.2.97 work: `backup/pre_rfrollback_1.2.98/`; the 1.2.97 packages exist but
+were never deployed and are superseded by 1.2.98.
+Packages `757LVNAVPlus-win-1.2.98.zip` / `757LVNAVPlus-src-1.2.98.zip`;
+checksums `backup/757LVNAVPlus-1.2.98.sha256`.  Details: HANDOFF §8.0ax.
+
+## 1.2.97-EXPERIMENT+…+rftight+navpaths — 2026-12-22 (built, awaiting deployment/flight)
+
+Custom NAIP data was not seen when its GNS430 package followed the standard
+X-Plane layout confirmed by the user:
+`Custom Data/GNS430/navdata/`.  The attached log is v1.2.90 and is not from
+this machine; it showed `[Custom Data]` (not `[FF757 STSFF]`) for the cycle
+and `CIFP procedure: no CIFP departure match`.
+
+**Code findings (1.2.96):**
+
+- `nav_database.cpp` read GNS430 `Waypoints/Navaids/Airports.txt` only under
+  `Custom Data/STSFF/navdata/`; `Custom Data/GNS430/navdata/` was never tried.
+- It read only `Resources/default data/earth_fix.dat`, not the documented
+  custom `Custom Data/earth_fix.dat`; the resolve() probe could also return
+  false when STSFF Waypoints.txt was absent even though other sources existed.
+- Both CIFP airport loaders (`CifpDatabase::loadAirports` and
+  `CifpProcedureDatabase::nearestAirport`/`airportLatLon`) also read
+  `Airports.txt` only from STSFF.  Without that file, CIFP cannot geolocate the
+  airport or match a departure even if the `Custom Data/CIFP/*.dat` file is
+  present.
+- `LoadNavdataCycle()` did not list a GNS430 path, so it displayed the native
+  cycle and made GNS430 look unread.
+
+**1.2.97 `+navpaths` changes:**
+
+- New `src/nav_paths.h`: shared `Gns430NavdataRoots()` order
+  `Custom Data/STSFF/navdata/` → `Custom Data/GNS430/navdata/` (FF757 first,
+  one complete GNS430 triple per selected root, no cross-cycle mixing);
+  `EarthFixCandidates()` = `Custom Data/earth_fix.dat` →
+  `Resources/default data/earth_fix.dat`.
+- `NavDatabase::ensureIndex()` uses those roots and earth-fix order; resolve
+  probe recognises either GNS430 root or earth_fix as a real source.
+- CIFP and procedure airport lookups fall back to GNS430 `Airports.txt`.
+  Only path loading changed; RF geometry, bank and sequencing are untouched.
+- Cycle candidates add `Custom Data/GNS430/navdata/cycle_info.txt` with label
+  `[GNS430]`.  Startup logs `navdata paths: STSFF=%d GNS430=%d
+  custom_earth_fix=%d CIFP=%d` so a future log shows which trees were seen.
+- Version suffix `+navpaths`.
+
+**Tests:** `cifp_tests` 37→**42** (GNS430 Waypoints/Navaids/Airports resolve;
+only-custom earth_fix.dat resolves; CifpDatabase finds `ZGNS` from GNS430
+Airports.txt); `procedure_tests` 25→**26** (CifpProcedureDatabase nearest
+airport from GNS430 Airports.txt).  `ctest` 10/10, total **1048 checks,
+0 failures** (683/12/26/27/48/42/64/54/25/67).
+
+**Build/deploy:** `win.xpl` **3,701,830 B**, SHA256
+`7D643E752932983CEE147C9EF0FAF2049069F612E87B546603415718BBD91F0D`.
+Built and packaged while X-Plane was running, so **not deployed**; aircraft
+still has 1.2.96 (`B65EA560…1D443`).  Before deploying, back it up as
+`win.xpl.bak-1.2.96`; pre-change backup is `backup/pre_navpaths_1.2.97/`.
+Packages `757LVNAVPlus-win-1.2.97.zip` and
+`757LVNAVPlus-src-1.2.97.zip`; checksums
+`backup/757LVNAVPlus-1.2.97.sha256`.  See HANDOFF §8.0aw.
+
+## 1.2.96-EXPERIMENT+…+rudauth+rfseq+rftight — 2026-12-22 (deployed, awaiting flight)
+
+RF containment after the user reported 「610和614之间的弧偏差严重」 and asked
+whether the error limits were too loose for RNP 0.05.  Evidence snapshot:
+`analysis/rf_containment_20261222/flight_1.2.95_ls610_ls614.log` (237,841 B,
+1,664 lines, the 1.2.95 flight ending 17:49:43).
+
+**What happened (not a too-small command cap):**
+
+- First RF frame of the R6/left/90.3° arc LS610→LS614 (line 1265) was
+  `arc=0.0/90.3, rerr=-0.14, bank=-1.4°, bankCmd=+5.8°` against a planned
+  `-15.7°`.  `bankCmd` already hit the **-25° bank limit** around arc 9°; the
+  slow FF757 roll did not reach -25° until arc ~18°.  `rerr` grew to
+  **+0.48 NM** at line 1322 (arc≈37°) and stayed >0.2 NM for tens of degrees.
+  The screenshot (`TRK 040`) is inside that excursion; the ±10°/±6° trim caps
+  were not the binding limit — the 25° bank command was saturated.
+- **Premature active-leg release:** line 1202 was `RF ARC active=4 leg=4
+  arc=13.2/18.4`; line 1203 became `LNAV authority source=ROUTE wpt=LS614
+  leg=5` with no CDU-page/airnav/stall log.  The only unlogged mutation path is
+  `advanceActiveIfNeeded()`'s geometric fallback: with Airnav temporarily
+  unusable it used the straight chord `cur→nxt` on the RF arc and advanced
+  before the exit radial (skipping the last 5.2°).  In addition, the new
+  1.2.95 `ActiveFixReached` RF-entry special case did not exclude a current
+  leg that is itself RF, so a following RF arc could release the active one.
+- **No RF entry pre-roll:** the preceding leg4 LS608→LS610 entered (line 1181)
+  at `arc=0`, `bank=+10.1°` (right) against a planned `-14.3°` left bank; it
+  tracked inside at `rerr -0.16…-0.22`.  The next opposite arc LS614→LS819
+  entered at line 1473 with `bank=-3.3°` (still left) and `rerr=+0.19`.
+  FF757's slow roll plus alternating RF arcs cannot start bank at the tangent
+  and stay within RNP scale.
+- **RNP 0.05 answer:** the auto RNP alert (2.0/1.0/0.3 NM) and RF capture gate
+  (1.5 NM before / 3.0 NM tracking) are far wider than 0.05 NM, but they are
+  capture/alert gates, not an allowed-error budget.  At 0.05 NM error the old
+  fixed radial look-ahead of 1.0 NM rotated the target only 2.9°, so the loop
+  was too insensitive at RNP scale.  Tightening the capture gate itself would
+  drop the RF arc during roll-in rather than help.  `rnp_nm=0.05` can be set
+  for 0.05 alert monitoring; control targets are fixed below.
+
+**Changes (`+rftight`):**
+
+- `sequencing.h::ActiveFixReached`: RF-entry release applies only when the
+  current leg is **not** RF (`!isRf`).  An active RF arc is held until its exit
+  radial by its existing `isRf && WaypointBehind` path, even if the next leg is
+  also RF.
+- `cdu_reader.cpp::advanceActiveIfNeeded()` geometric fallback: before its
+  chord projection, call `ClampAdvancePastRfArcs(route_, activeIndex_,
+  activeIndex_+1, lat, lon)` and break if it does not allow the advance.
+- **Tighter RF radial steering:** new cfg `lnav_rf_radial_lookahead_nm`
+  default **0.18 NM** (range 0.05–2.0).  In `computeLnav` RF branch:
+  `corr = atan2(rerr, lnavRfRadialLookaheadNm)` instead of hard-coded 1.0 NM.
+  At 0.05 NM error the target now rotates about 15.5° instead of 2.9°; all
+  existing limits stay (±10° track trim, radial 8/8/6 with |turnBank|-0.5
+  limit, 8° reverse-bank cap, 25° bank cap).
+- **RF entry pre-roll:** new cfg `lnav_rf_roll_lead_sec` default **8.0 s of
+  arc** (0 disables).  During `rfLeadIn`, guidance publishes
+  `rfPreRollValid`, signed `rfPreRollBankDeg = dir*reqBank`, and linear
+  `rfPreRollWeight = clamp((swept+leadDeg)/leadDeg,0,1)` where
+  `leadDeg = clamp(omega*leadSec, 0, total/2)`.  `ComputeBankTarget()` runs
+  the existing FF757 FD lead law (`FdTurnLeadBankDeg` with same-sign bank hold
+  and ≤6° same-sign intercept, then `FdTurnLeadLimitDeg`) before RF capture;
+  ordinary fly-by arcs do not enter this branch.  Radio/attitude/trim/gates
+  unchanged.  Servo log adds `rfp=%.2f` (pre-roll weight, 0 elsewhere).
+- Aircraft cfg updated after X-Plane exited: `lnav_rf_radial_lookahead_nm=0.18`,
+  `lnav_rf_roll_lead_sec=8`; 1.2.95 RUD gains stay 0.0096/0.048/0.0192.
+  During the 1.2.95 flight `RUDDER ... out=+0.250` appears at lines
+  1080/1083/1086/1089/1092, confirming actual RUD now reaches the cap.
+
+**Tests / build / deploy:**
+
+- `rf_entry_test`: 9 → **25 checks** (pre-roll window/weight/disable/defaults/
+  handoff; RF target tolerance adjusted from 2° to 8° for the intentional
+  0.18 NM radial gain).  `rf_bank_test`: 62 → **67 checks**, new 2-D host model
+  of the R6/375 kt/left 90.3° entry with real `FdTurnLead*` and
+  `RfBankTargetDeg`: pre-roll max path error **0.040 NM**, pre-entry x-track
+  **0.007 NM**, bank at entry **−13.6°**; no-pre-roll control max **0.059 NM**.
+  `sequencing_test`: 62 → **64 checks** (active RF held despite next RF; RF
+  clamp on the current leg).  Total **1042 checks, 0 failures**, `ctest`
+  **10/10**.
+- `build/dist/64/win.xpl` **3,681,254 B**, SHA256
+  `B65EA5609B414FB6CFB7AEC2C1BB4D61C9D128E2BA3BCFCC55EACAD00171D443`;
+  version string ends `+rudauth+rfseq+rftight`.  14 imports; exported XPLM
+  entry points are XPluginStart/Stop/Enable/Disable/ReceiveMessage (5).
+  After X-Plane exited, old 1.2.95 was backed up to
+  `backup/pre_rftight_1.2.96/installed_1.2.95_win.xpl` and aircraft
+  `win.xpl.bak-1.2.95`; source/cfg pre-change backups are in the same folder;
+  installed binary matches the build hash.
+- Packages `757LVNAVPlus-win-1.2.96.zip` / `757LVNAVPlus-src-1.2.96.zip`;
+  checksums `backup/757LVNAVPlus-1.2.96.sha256`.  **Deployed, not flight-tested.**
+  Host 0.05 NM assertion is a regression guard for this geometry, not an RNP
+  certification or flight proof.  Details/next-flight checks: `HANDOFF.md` §8.0av.
+
+## 1.2.95-EXPERIMENT+…+rfentry+rfbank+rudauth+rfseq — 2026-12-22 (deployed, awaiting flight)
+
+Two live-flight-driven fixes, merged into one release:
+
+1. `+rudauth`: make the existing **0.25** rudder-coordination cap reachable in
+   steep turns (user: 「RUD限制调高到0.25(有时候会飞脱ND线)」; the chosen
+   meaning after log review was to let the actual RUD output use 0.25, not to
+   raise the already-0.25 cap).
+2. `+rfseq`: fix **ROUTE → RF ARC switching ~1.5 NM too late** at an RF entry
+   (user: 「ROUTE切换RF ARC的时机过晚（LR330的项目里有修复实例）」).  The RF
+   entry stays at the entry fix and commits to the arc as soon as the FMS
+   page/anchor names it, instead of holding the old fix for its 1.5 NM
+   overflight guard.
+
+### +rudauth — actual RUD authority reaches 0.25
+
+**Evidence.** Snapshot `analysis/rud_review_20261222/flight_1.2.93_1708.log`
+(taken during the 1.2.93 flight; 1,618 lines, 358 servo rows, 350 RF ARC,
+209 `RUDDER coord:` rows).  Both `config.h` and the live
+`Output/preferences/757LVNAVPlus.cfg` already had `rudder_coord_max=0.25`.
+With the old gains (bank 0.006, beta 0.03, roll 0.012) the maximum actual
+`out` was **0.163** across the 209 rows and never came near the cap.  On the
+largest RF radial error (`rerr +0.32 NM`, left RF arc, lines ~1199–1220, bank
+−25.6°, beta about −0.08°), raw coordination was only **−0.154…−0.160**;
+`assist=0` throughout (RF legs do not set `flybyArcActive`, so arc assist
+does not run there).  So the bottleneck was the calibration, not the cap
+number.
+
+- **Change**: scale all three coordination gains by 1.6 in `config.h` defaults
+  and in the aircraft cfg: `rudder_coord_k_bank` **0.006 → 0.0096**,
+  `rudder_coord_k_beta` **0.03 → 0.048**,
+  `rudder_coord_k_roll` **0.012 → 0.0192**.  Ratios among the three terms,
+  sign conventions, deadband, EMA and recovery are unchanged.
+- **Unchanged safety / limits**: `rudder_coord_max` stays **0.25**, slew
+  stays 0.4/s, additive trim-base recovery / drift / fight / beta-divergence
+  releases and ground/AP/LNAV gates all unchanged.  No new cfg keys; this
+  change does not touch RF law, VNAV, flyby or CDU/route code.
+- **Result**: at 25–26° bank with small beta/roll rate the command now reaches
+  the **±0.25** cap; at 10° bank it is about 0.096 (not full rudder everywhere).
+  Scaling the 1.2.93 logged inputs by 1.6 moves 25 rows to the 0.25 cap,
+  concentrated in the high-bank portions (including the peak RF deviation rows
+  where output was ~0.16).
+- **Tests**: `rudder_tests` 45 → **54 checks**; new checks pin the 1.6× defaults,
+  the unchanged 0.25 cap, left/right symmetry, a logged steep-turn input
+  yielding −0.25, and a 10° bank yielding 0.096.
+
+### +rfseq — ROUTE → RF ARC switch at the entry, not 1.5 NM past it
+
+**Evidence.** Snapshot
+`analysis/rf_entry_late_20261222/flight_1.2.93_ls983_late_switch.log`
+(339,809 B, 17:13:25).  Route `IDBON → LS983` straight INBOUND70.4°, then
+`LS983 → LS985` RF R12/right/75°.  At line 2048 page 1 already showed
+`2 (LS985)`, but `CDU active from page 1 held (fix ahead): 1 (LS983) stays`.
+At line 2050 `dist=0.2` before LS983 (`src=ROUTE bank=+0.4`); at 2054/2057
+the aircraft was already 0.6/1.3 NM past LS983, still ROUTE (`bankCmd` only
++0.6→+1.6).  Line 2060 finally advanced to `2 (LS985)`; the first RF frame
+line 2061 was already **`arc=7.50/75.0, rerr=+0.13, bank=+1.2, bankCmd=+2.0`**.
+Only at line 2105 (`arc=8.2`) did `bankCmd` jump to +25; by line 2119
+(`arc=14.6`) `rerr=+0.41 NM` with bank still +21.7°.  At 230 kt, waiting
+1.5 NM past the entry costs ~25 s and enters the arc 7.5° late.
+
+**Root cause.** `ActiveFixReached` in `src/sequencing.h` is the ordinary
+fly-by hold: it requires `d > kSequenceReachedNm=1.5 NM` past the inbound
+perpendicular, or rollout onto the outbound chord.  An RF arc is tangent at
+its entry fix and its exit is on a chord, so that gate never releases at the
+point the arc must start.  LR330's `UpdateTrack` advances at its fix
+(`remain < 0.12 NM`/closest) and its `rf_entry_test`/guidance rule forbids a
+chord fly-by, so RF takes over from radial 0.
+
+- **Change**: in `ActiveFixReached`, before the ordinary overflown/outbound
+  tests, return true when the **next** leg `route.leg(idx+1)` is a usable RF
+  arc (`rfArc && rfTurn!=0 && rfRadiusNm>0.3 && rfTotalSweptDeg>5`) that
+  starts at the current fix (`firstWpt==idx` or `rfEntryWpt==idx`).  Callers
+  only propose the next fix after the FMS page/anchor has sequenced; guidance
+  then flies its existing `rfLeadIn` on the inbound tangent line before entry
+  and captures via the existing `rfEngaged` gate (`swept >= -1°`, radial
+  error ≤1.5 NM).  No RF bank-law change.
+- **Guard rails retained**: ordinary fly-by corners still use the 1.5 NM
+  overflight hold (next leg not RF); an RF arc two legs ahead does not release
+  the current corner.  The `ClampAdvancePastRfArcs` rule still prevents
+  skipping an unflown RF arc itself.
+- **Tests**: new real-coordinate cases in `tests/sequencing_tests.cpp`:
+  at 0.25 NM before LS983 with next leg RF `ActiveFixReached` must be true;
+  clearing `rfArc` restores the pre-fix hold; the one-leg page advance into RF
+  is allowed; RF two legs ahead does not release an ordinary corner.
+  sequencing 58 → **62 checks**.  Revert proof: compiling the same test with
+  `backup/pre_rudauth_1.2.94/src/sequencing.h` fails exactly **1** assertion
+  (`next leg RF: release the entry fix before it is overflown`).
+
+### Validation, build and deployment (combined 1.2.95)
+
+- Full **1019 checks, 0 failures**: `683 / 12 / 25 / 27 / 48 / 37 / 62 / 54 / 9 / 62`;
+  `ctest` **10/10**.
+- `build/dist/64/win.xpl` **3,677,449 B**, SHA256
+  `0131C506FEB90F0FCCADEC455B4D2F5446F7183F978193C103480E242E6459A3`; 14 imports,
+  4/4 entry exports.  Version string ends `+rfentry+rfbank+rudauth+rfseq`.
+- After the 1.2.93 flight exited, installed 1.2.93 (`38D8FEFB…62EC0`) was backed up
+  to `backup/pre_rudauth_1.2.94/installed_1.2.93_win.xpl` and aircraft
+  `win.xpl.bak-1.2.93`; final installed binary matches the build hash above.
+  Intermediate 1.2.94 was never deployed or packaged.
+- Active cfg updated and read back after X-Plane exit:
+  `rudder_coord_k_bank=0.0096`, `_k_beta=0.048`, `_k_roll=0.0192`, with
+  `rudder_coord_max=0.25`, `enable_rudder_coord=1` unchanged.  Pre-change cfg at
+  `backup/pre_rudauth_1.2.94/757LVNAVPlus.cfg.before`.
+- Packages: `757LVNAVPlus-win-1.2.95.zip`, `757LVNAVPlus-src-1.2.95.zip`;
+  sizes and SHA256 in `backup/757LVNAVPlus-1.2.95.sha256`.  Host tests only,
+  **not flight-verified**.
+
+## 1.2.93-EXPERIMENT+…+tightleadbank+rfentry+rfbank — 2026-12-22 (deployed, awaiting flight)
+
+RF, referencing LR330's RF stack: fix how a straight leg enters an RF arc, stop
+the dedicated bank law from oscillating on FF757's slow roll response, and keep
+the end-of-arc hand-over tied to the physical arc.  No VNAV/fly-by/HOLD changes
+and no new configuration keys.
+
+**Evidence before the change.** Archived 1.2.92 `+rffix` flight log:
+`analysis/rf_review_20261222/rffix_flight_757LVNAVPlus.log` (614 `src=RF ARC`
+frames in 20 blocks; 7 `src=ROUTE rfx=1` exit-bridge frames).  Before the last
+R12/75° RF arc, `active=2 next=3` showed 28 ordinary fly-by servo frames
+(line 2179–2267) with `tz=1 tot=37.7`; that is the RF exit chord's half-sweep
+angle.  The turn opened 3.3 NM before the entry and captured at line 2268
+`rerr=-0.44`, track 91.2 against the ~69.5° entry tangent.  On line 2417
+`rerr=-0.01` the unbounded inside `kTrack*trackErr` gave `rtc=-17.4`,
+`bankCmd=-9.0`; lines 2421/2426/2427 continued −12.4/−13.7/−13.6°, the bank
+rolled from +16.7 through zero to −8.7° and track reversed 128.3→127.4 before
+the log ended.  38 of that arc's 107 RF frames commanded bank opposite the
+planned turn.  The exit bridge itself worked (small bounded commands).
+
+- **RF entry (ported from LR330 `rf_entry_test`)**: `guidance.cpp` ROUTE branch
+  now requires `!next->rfArc` when deriving `haveNext`, so an RF exit chord is
+  never treated as an ordinary fly-by outbound leg.  The straight leg reaches
+  the tangent entry; the RF branch takes over on the circle.  Ordinary fly-by
+  anticipation is unchanged.
+- **Dedicated FF757 RF bank law** (`src/rf_bank.h`, `ComputeBankTarget()`
+  before the generic gates; direct-bank mode): RF feed-forward and radial
+  capture are never disabled by the generic direction/trend checks (`rfu=1`
+  on RF).  Track trim is bounded ±10° inside and outside.  Inside gain blends
+  smoothly from `0.3*kTrack` at zero error to full `kTrack` by 0.15 NM inside
+  error.  The rate-damped radial term runs inside and outside (existing cfg
+  `lnav_bank_arc_radial_gain/damp/max_deg`, 8/8/6 in the aircraft config,
+  radial rate ±2 NM/s) but is itself limited to `|turnBank|-0.5`, so it cannot
+  reverse the turn alone.  Total command against the planned turn is capped
+  at 8°.  The logged oscillating frame now gives −2.6° rather than −13.6°;
+  no −25° reverse-bank command is produced.  RF frames no longer contaminate
+  the generic arc's radial-rate/trend/filter memory.
+- **Physical-arc exit bridge** (LR330 rule, ported): identity is
+  `{exit fix, radius, successor}`; row/leg index is not used, so CDU rescans
+  that renumber legs keep the bridge.  While guidance has left `RF ARC` but
+  the tracked leg is still that same physical arc, hold a bounded ±10°
+  course-only exit tangent (`rfx=1`); adjacent same-direction RF arcs follow
+  the live tangent using normal track gain.  A real leg advance releases it.
+  Entry/exit radial-rate memory is reset across arcs and on ClearRollOverride.
+- **Diagnostics**: `LNAV servo` gains `rfu= rtc= rrc= rfx=` (RF gate active,
+  RF track trim, RF radial trim, exit bridge).  Non-RF frames log rtc/rrc=0,
+  rfx=0.  Existing `ff=` and all other fields remain.
+- **Tests**: new `757lvnv_rf_entry` (9 checks; the ported regression failed 4
+  checks on the unmodified 1.2.91 guidance).  New `757lvnv_rf_bank` (62 checks):
+  healthy arc, logged frame, left/right reverse-bank cap, NaN guard, physical
+  identity across rescans and separation by radius/successor, exit bridge and
+  chained arcs, and FF757 slow-roll closed-loop host model (FD 3°/s, AP
+  0.2°/s per degree of bar gap, 3°/s cap, 1 s delay) for R12/230kt normal
+  entry, R6/300kt inside error, R4.7/160kt short left arc and the logged
+  capture error.  Full result: **1006 checks, 0 failures** (935 existing +
+  9 + 62), `ctest` **10/10**.
+- **Build**: `build/dist/64/win.xpl` **3,677,449 B**, SHA256
+  `38D8FEFB22FB438AF686A4B1D10C9D63DC1BF0A282DAA5230DED40E0B4462EC0`;
+  14 imports (KERNEL32 + 12 UCRT api-set + XPLM_64.dll), 4/4 entry exports,
+  load smoke with minimal PATH and temporary XPLM copy passed.
+- **Deploy**: X-Plane was not running.  Installed 1.2.92 `+rffix`
+  (`582CB518…F710`) backed up to
+  `backup/pre_rf_757_1.2.93/installed_1.2.92_rffix_win.xpl` and the aircraft's
+  `win.xpl.bak-1.2.92`; final installed/built hashes match the 38D8…EC0 above.
+  **Deployed, not flight-verified.**  Pre-change source backup is
+  `backup/pre_rf_757_1.2.93/`.
+- **Packages**: `757LVNAVPlus-win-1.2.93.zip`, `757LVNAVPlus-src-1.2.93.zip`;
+  checksums in `backup/757LVNAVPlus-1.2.93.sha256`.  The design, evidence and
+  next-flight checks are in `HANDOFF.md` §8.0as.
+
+## 1.2.92 rolled back to 1.2.91 — 2026-12-18
+
+At the user's request the working tree and `build/dist` are back on 1.2.91:
+`+rffix` removed (`src/rf_bank.h`, `tests/rf_bank_tests.cpp`, the RF branch in
+`plugin.cpp::ComputeBankTarget()` and the `757lvnv_rf_bank` CMake target),
+`version.h` back to `1.2.91-…+tightleadbank`.  Rebuilt 3,669,433 B, sha
+`3524EC6C…9F0090` (same size as the 12-11 build; only the linker timestamp
+differs from `A9BA445F…B816FF`); **935 checks / 0 failures**, `ctest` **8/8**.
+The deployed aircraft is still 1.2.92 (`win.xpl.bak-1.2.91` is the rollback
+copy).  The 1.2.92 entry below is kept as history.
+
+## 1.2.92-EXPERIMENT+…+tightleadbank+rffix — 2026-12-17 (deployed)
+
+LNAV/RF: port the RF control fix from the A330 project (its 0.4.9).  An RF arc
+used the generic arc branch of `ComputeBankTarget()`: its direction / trend
+gates could drop the feed-forward, and the generic fallback then pinned the
+nominal bank and never let the command reverse, so an inside-circle radial
+error had no closed loop at all.  A330 2026-12-13 LS803->LS602: `rerr` grew
+-0.06 -> -0.73 NM while the wings sat on the nominal bank.  When the radial
+sweep completed, guidance stopped reporting `RF ARC` while the active leg could
+still be that arc, and the straight-leg law rebuilt a synthetic turn to the
+exit fix (A330: +25 deg of opposite bank until the FMS sequenced).
+
+- `+rffix`: new header `src/rf_bank.h` (pure functions, no XPLM) holding
+  `RfBankTargetDeg()` and the end-of-arc bridge; `ComputeBankTarget()` gets a
+  dedicated RF branch.  Inside the circle (`rerr < 0`) the command is
+  `turnBank + lnav_bank_k_track * trackErr` (total limit
+  `lnav_bank_max_deg`): the rotated target's capture may reverse the nominal
+  bank, and the generic radial term is NOT added there (it fights that
+  capture).  Outside the circle the bounded, rate-damped radial term is
+  unchanged (`lnav_bank_arc_radial_gain/damp/max_deg`, rate clamp
+  +/-2 NM/s) and the track trim stays `0.3 * kTrack` within +/-10 deg.  The
+  tangent-direction and course-trend gates are kept as diagnostics only
+  (`rfu=` in the servo log) and can no longer remove the inside-circle loop.
+- RF exit bridge: while `source != "RF ARC"` and the active leg is still the
+  SAME physical arc (exit fix + radius + next fix; a CDU rescan that renumbers
+  legs does not release it), the bank law holds the arc's exit tangent with a
+  bounded course-only command (<= +/-10 deg).  Chained same-direction arcs
+  follow the live arc tangent with the normal track gain.  A real leg advance
+  releases the bridge immediately.
+- Entering / advancing to another arc resets the law's trend and radial-rate
+  memory; RF frames no longer feed the fly-by branch's radial-rate memory.
+- Servo log: `rfu=` (gate), `rtc=` (track trim), `rrc=` (radial trim),
+  `rfx=` (exit bridge).
+- Not ported (A330-only): CIFP exact RF geometry (this project has its own
+  `cifp_parser`), DIR re-entry suppression, `InitTrack` mirror / entry-tangent
+  guess, OFFSET.
+- New host suite `757lvnv_rf_bank_tests` (`tests/rf_bank_tests.cpp`), **50
+  checks**: logged inside-capture frames, outside / healthy arc, closed-loop
+  radial convergence (final |rerr| < 0.02 NM, peak < 0.35 NM), exit-bridge
+  identity and +/-10 deg cap, leg identity / chained arcs / tangents.
+- Totals: `683 / 12 / 25 / 27 / 48 / 37 / 58 / 45 / 50` = **985 checks, 0
+  failures**, `ctest` **9/9**.
+- Revert proof (host model, same start: rerr -0.06 NM, bank -18 deg, track
+  256.9, 159 kt, R 4.7 NM, 180 s): the previous law ends at rerr **-0.840 NM**
+  (peak 1.362 NM); the ported law converges to **+0.000 NM** (peak 0.196 NM).
+  Logged inside frames: `-4.50 / -4.50 / +7.23 / +7.69` deg before,
+  `+17.34 / +16.50 / +20.16 / +21.20` deg after.  Host regression only, not an
+  X-Plane flight result.
+- Build: `build/dist/64/win.xpl` 3,676,937 B, sha
+  `582CB518C94C92EF225EDADF6821BEED9D44EC3528737D920D32CDCCCE31F710`;
+  deployed after X-Plane exited (installed == build, version string
+  confirmed); previous 1.2.91 is `win.xpl.bak-1.2.91`
+  (`A9BA445F…B816FF`).
+- Release packages (built after deployment):
+  `757LVNAVPlus-win-1.2.92.zip` (1,100,664 B, 16 entries, zip sha
+  `47416A9A…C467B`; the packaged `win.xpl` was extracted and matched to the
+  build sha) and `757LVNAVPlus-src-1.2.92.zip` (530,198 B, 65 entries, zip
+  sha `0F85BB31…85B80`).  The packaged `RELEASE_NOTES.md` is still the 1.2.91
+  one.
+
 ## 1.2.91-EXPERIMENT+…+alphafilter+tightleadbank — 2026-12-11 (deployed)
 
 LNAV: cap the roll-in lead bank on tight, large-angle corners.  Live 1.2.90
@@ -32,6 +708,13 @@ no-reverse guard would not have fired.  The arc was early-turned and flat.
   `050AC0E4…D165D9C2`) and `757LVNAVPlus-src-1.2.91.zip` (515,294 B,
   63 entries, zip sha `A037F9B1…34B25666`); the win binary was extracted
   and matched to the build sha.
+- Repacked 12-12 because the 12-11 archives still carried the 1.2.69/1.2.79
+  README: `757LVNAVPlus-win-1.2.91.zip` (1,096,391 B, 16 entries, zip sha
+  `BA14D768…ADFB7B7`) and `757LVNAVPlus-src-1.2.91.zip` (516,954 B,
+  63 entries, zip sha `A1B1C831…36C182`).  Packaged README sha
+  `3B1CE3F8…01FFED` (both archives, = workspace file), packaged `win.xpl`
+  unchanged at `A9BA445F…B816FF`.  The CHANGELOG/HANDOFF copies inside the
+  archives are the pre-repack revision, as before.
 
 ## 1.2.90-EXPERIMENT+…+shorttitle+alphafilter — 2026-12-11 (deployed)
 

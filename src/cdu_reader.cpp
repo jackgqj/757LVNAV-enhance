@@ -2,6 +2,8 @@
 
 #include "geo.h"
 #include "log.h"
+#include "lr330/cdu_book_adapter.h"
+#include "lr330/rf_advance_adapter.h"
 #include "sequencing.h"
 
 #include <algorithm>
@@ -16,6 +18,35 @@
 namespace lvnv {
 
 namespace {
+
+// 1.2.111 live RF advance feedback.  Plugin samples guidance+CDI after
+// computeLnav once per frame; route index decisions on subsequent refreshes
+// consume the LR330 latch decision.  Before the first sample the old geometry
+// gate remains authoritative.
+a333::RfAdvanceLatch g_rfAdvanceLatch;
+bool g_rfAdvanceObserved = false;
+
+int LrClampAdvance(const RouteSnapshot& route, int from, int to, double lat,
+                   double lon) {
+    const int geo = ClampAdvancePastRfArcs(route, from, to, lat, lon);
+    if (geo <= from) return geo;
+    const RouteLeg* leg = route.leg(from);
+    if (!leg || !leg->rfArc || leg->rfTurn == 0) return geo;
+    if (!g_rfAdvanceObserved || g_rfAdvanceLatch.leg != from) return geo;
+    // 1.2.112: 1.2.111 let a not-yet-ready latch veto the proven geometric
+    // exit gate.  A late CDI sequence sample then held the old RF leg active
+    // past its exit, making the next turn visibly late.  Keep the geometry
+    // gate authoritative and record the LR330 decision for comparison only;
+    // do not let this new latch block sequencing until it has flight proof.
+    if (!g_rfAdvanceLatch.last.advance) {
+        static int lastHeldLeg = -1;
+        if (lastHeldLeg != from) {
+            lastHeldLeg = from;
+            Logf("LR330 RF advance is not ready at geometric exit (leg %d); geometry gate remains authoritative", from);
+        }
+    }
+    return geo;
+}
 
 constexpr int kMaxScanPages = 32;
 constexpr double kActionIntervalSec = 0.35;
@@ -171,7 +202,7 @@ bool ComputeInterceptForPseudo(CifpDatabase& cifp, NavDatabase& nav,
             prevLon = route.wpts[static_cast<size_t>(prev)].lon;
         } else if (prev < 0) {
             std::vector<NavFix> fixes;
-            if (!nav.resolve(std::vector<std::string>{row.prevFix}, anchorLat,
+            if (!nav.resolveNative(std::vector<std::string>{row.prevFix}, anchorLat,
                              anchorLon, fixes) ||
                 fixes.empty() || !fixes[0].valid) {
                 continue;
@@ -202,6 +233,28 @@ bool ComputeInterceptForPseudo(CifpDatabase& cifp, NavDatabase& nav,
 }
 
 } // namespace
+
+void CduRouteReader::observeRfAdvance(double lat, double lon,
+                                      double cdiDistanceNm,
+                                      double cdiCourseMagDeg,
+                                      bool haveGuidance,
+                                      bool flybyArcActive, double turnProgress,
+                                      const std::string& source) {
+    a333::RfAdvanceFeedback fb;
+    fb.cdiDistanceNm = cdiDistanceNm;
+    fb.cdiCourseMagDeg = cdiCourseMagDeg;
+    fb.haveGuidance = haveGuidance;
+    fb.flybyArcActive = flybyArcActive;
+    fb.turnProgress = turnProgress;
+    fb.source = source;
+    a333::UpdateRfAdvance(route_, activeIndex_, lat, lon, fb, g_rfAdvanceLatch);
+    g_rfAdvanceObserved = true;
+}
+
+void CduRouteReader::resetRfAdvanceLatch() {
+    g_rfAdvanceLatch = a333::RfAdvanceLatch{};
+    g_rfAdvanceObserved = false;
+}
 
 CduRouteReader::CduRouteReader() {
     // No XPLM calls here.  This constructor runs as a static initializer
@@ -563,7 +616,7 @@ bool CduRouteReader::syncActiveFromAirnav(double airnavDistanceNm, double bearin
         // sequences straight legs, so on a chain of arcs it can name a fix one
         // arc ahead while the current arc is still being turned.
         const int allowed =
-            ClampAdvancePastRfArcs(route_, activeIndex_, best, lat, lon);
+            LrClampAdvance(route_, activeIndex_, best, lat, lon);
         if (allowed != best) {
             Logf("CDU active sync held on arc: %d (%s) -> %d (%s), anchor wanted %d (%s)",
                  activeIndex_,
@@ -851,6 +904,7 @@ void CduRouteReader::finishScan(double elapsed) {
         // scanned inbound fix when the new page set starts at the old active
         // waypoint.  That gives the geometry layer a real leg without asking
         // the avionics for a course.
+        bool lrBookApplied = false;
         if (cacheValid_ && !cache_.legs.empty() &&
             cache_.routeName == merged.routeName) {
             int oldActive = activeIndex_;
@@ -863,6 +917,49 @@ void CduRouteReader::finishScan(double elapsed) {
                                           static_cast<int>(cache_.legs.size()));
             keepActiveId = cache_.legs[static_cast<size_t>(keepIdx)].id;
 
+            // 1.2.109: LR330 route_book_merge + route_reanchor take over the
+            // live CDU scan merge.  CduLeg destinations are adapted to the
+            // alternating waypoint/leg book; payload CduLeg fields survive
+            // round-trip.  Keep the old FF757 heuristics below as a fallback
+            // only if the LR330 adapter cannot produce any waypoint.
+            {
+                const std::vector<a333::CduBookRow> oldRows =
+                    a333::BuildCduBookRows(cache_.legs);
+                const std::vector<a333::CduBookRow> newRows =
+                    a333::BuildCduBookRows(merged.legs);
+                if (!oldRows.empty() && !newRows.empty()) {
+                    const a333::RouteBookMergePlan plan =
+                        a333::PlanRouteBookMerge(oldRows, newRows, keepActiveId);
+                    const std::vector<a333::CduBookRow> mergedRows =
+                        a333::ApplyRouteBookMerge(oldRows, newRows, plan);
+                    std::vector<lvnv::CduLeg> mergedLegs =
+                        a333::ExtractCduLegs(mergedRows);
+                    if (!mergedLegs.empty()) {
+                        // 1.2.122: merge chooses with keepActiveId, which is
+                        // cache_.legs[keepIdx].id (RescanKeepIndex may pull
+                        // oldActive forward using the fresh screen).  Using
+                        // oldActive here made the reanchor context disagree
+                        // with the merge's active fix; at LS819 it parked the
+                        // index one leg early (ROUTE) until a later CDU page
+                        // sync advanced to the RF leg after ~1/3 of the turn.
+                        const a333::RouteReanchorContext previous =
+                            a333::ReanchorContextForActive(oldRows, keepIdx);
+                        const int selected = a333::SelectReanchorWaypoint(
+                            a333::BuildReanchorCandidates(mergedRows), previous);
+                        merged.legs = std::move(mergedLegs);
+                        if (selected >= 0) initialActive = selected / 2;
+                        if (initialActive < 0 ||
+                            initialActive >= static_cast<int>(merged.legs.size()))
+                            initialActive = 0;
+                        lrBookApplied = true;
+                        Logf("LR330 book takeover: action=%d old=%zu new=%zu rows=%zu legs=%zu active=%d",
+                             static_cast<int>(plan.action), oldRows.size(),
+                             newRows.size(), mergedRows.size(), merged.legs.size(),
+                             initialActive);
+                    }
+                }
+            }
+            if (!lrBookApplied) {
             const std::string& newFirst = merged.legs.front().id;
             // Keep up to two legs that preceded the new first fix.  The LEGS
             // page normally starts at the active waypoint, so a rescan during
@@ -897,12 +994,13 @@ void CduRouteReader::finishScan(double elapsed) {
                                    cache_.legs.begin() + newFirstIdx);
                 initialActive = keep;
             }
+            }
         }
 
         cache_ = merged;
         cacheValid_ = true;
         activeIndex_ = initialActive;
-        if (!keepActiveId.empty() && !IsPseudoFixIdent(keepActiveId)) {
+        if (!lrBookApplied && !keepActiveId.empty() && !IsPseudoFixIdent(keepActiveId)) {
             int match = -1;
             int bestDelta = 1 << 30;
             for (int i = 0; i < static_cast<int>(cache_.legs.size()); ++i) {
@@ -985,6 +1083,19 @@ void CduRouteReader::advanceActiveIfNeeded(double elapsed) {
                 const RouteWaypoint& cur = route_.wpts[static_cast<size_t>(activeIndex_)];
                 const RouteWaypoint& nxt = route_.wpts[static_cast<size_t>(activeIndex_ + 1)];
                 if (!cur.posValid || !nxt.posValid) break;
+                // Chord projection is the ordinary-leg geometric fallback.
+                // It must never advance OFF an active RF arc before the exit
+                // radial: that arc is a circle, not a straight chord.  The
+                // 1.2.95 flight left LS608->LS610 at arc 13.2/18.4 here
+                // (Airnav was temporarily unusable; no other active-change
+                // path logged) and jumped into LS610->LS614 already banked the
+                // wrong way (line 1203).  Use the same RF gate as the page
+                // and Airnav paths.
+                if (LrClampAdvance(route_, activeIndex_,
+                                           activeIndex_ + 1, lat, lon) <=
+                    activeIndex_) {
+                    break;
+                }
                 const double dCur = distanceNm(lat, lon, cur.lat, cur.lon);
                 if (!std::isfinite(dCur) || dCur < 0.3) break;
 
@@ -1178,7 +1289,7 @@ void CduRouteReader::updateActiveFromScreen(const CduPage& page, double elapsed)
         double gLon = 0.0;
         readAircraftPosition(gLat, gLon);
         const int allowed =
-            ClampAdvancePastRfArcs(route_, activeIndex_, match, gLat, gLon);
+            LrClampAdvance(route_, activeIndex_, match, gLat, gLon);
         if (allowed != match) {
             Logf("CDU active from page 1 held on arc: %d (%s) -> %d (%s), page 1 showed %d (%s)",
                  activeIndex_,
@@ -1584,7 +1695,7 @@ void CduRouteReader::buildSnapshot() {
             double gLon = 0.0;
             readAircraftPosition(gLat, gLon);
             const int allowed =
-                ClampAdvancePastRfArcs(route_, prevActive, activeIndex_, gLat, gLon);
+                LrClampAdvance(route_, prevActive, activeIndex_, gLat, gLon);
             if (allowed != activeIndex_) {
                 Logf("CDU advance held on arc: %d (%s) -> %d instead of %d (%s)",
                      prevActive,

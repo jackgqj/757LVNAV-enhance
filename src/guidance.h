@@ -751,6 +751,21 @@ struct LnavResult {
     // dropped for the whole leg.
     double arcTangentMagDeg = 0.0;
     bool arcTangentValid = false;
+    // RF entry pre-roll: while an active RF leg is still on its rfLeadIn,
+    // the bank loop can start rolling into the arc before the tangent entry.
+    // Weight ramps 0..1 over rfPreRollLeadDeg of arc; the plugin applies the
+    // FF757 FD lead law in the bank controller (not the generic flyby branch).
+    bool rfPreRollValid = false;
+    double rfPreRollBankDeg = 0.0;   // signed bank the arc needs (+ right)
+    double rfPreRollWeight = 0.0;    // 0..1 linear lead-in weight
+    double rfPreRollLeadDeg = 0.0;   // arc degrees of pre-roll window
+    // +rfswing reversal swing.  0 keeps the entry pre-roll behaviour (the
+    // schedule owns the bank).  >0 blends the arc's own bank law with
+    // rfPreRollBankDeg: bank = (1-blend)*arcLaw + blend*rfPreRollBankDeg, so a
+    // tangent-continuous reversal swings THROUGH the junction instead of
+    // finishing before it, and the radial capture stays live.  1.0 means the
+    // published bank IS the command (frames the FMS has already sequenced).
+    double rfPreRollBlend = 0.0;
     // True only while the EXPERIMENTAL RF-style fly-by arc owns the bank.
     // RF ARC legs leave this false, so their bank controller is untouched.
     bool flybyArcActive = false;
